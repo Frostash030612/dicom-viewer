@@ -24,3 +24,8 @@ Thumbs.db
 .env
 .env.*
 !.env.example
+
+# Local medical DICOM datasets (avoid pushing patient data / large binary files to GitHub)
+recon/
+*.dcm
+*.MR

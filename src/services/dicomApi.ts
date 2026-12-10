@@ -1,5 +1,11 @@
+/**
+ * 文件说明：Orthanc DICOMweb 远程接口服务（src/services/dicomApi.ts）
+ * 职责：通过 QIDO-RS 查询检查（Study）和序列（Series），通过 WADO-RS 拉取序列 /metadata、
+ *       按空间坐标（IPP/IOP 法向量）排序切片、注入元数据并拼接 wadors: 格式的 imageIds。
+ */
 import cornerstoneDICOMImageLoader from "@cornerstonejs/dicom-image-loader";
 
+// DICOM JSON的结构，一个tag对应一个value
 export type DicomJson = Record<string, { vr?: string; Value?: unknown[]}>;
 
 
@@ -51,7 +57,7 @@ export async function fetchSeries(studyUid: string): Promise<DicomJson[]> {
 //按空间位置给切片排序
 function sortInstances(instances: DicomJson[]): DicomJson[]{
     const ori = getTagNumberArray(instances[0], '00200037');
-    const allHavePos = instances.every((i) => getTagNumberArray(i, '00200032'),length === 3);
+    const allHavePos = instances.every((i) => getTagNumberArray(i, '00200032').length === 3);
 
     if (ori.length === 6 && allHavePos && instances.length > 1){
         const [rx, ry, rz, cx, cy, cz] = ori;

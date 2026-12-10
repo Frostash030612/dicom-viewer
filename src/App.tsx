@@ -1,16 +1,14 @@
+/**
+ * 文件说明：应用顶层编排组件（src/App.tsx）
+ * 职责：1. 管理上传/选序列/Orthanc/阅片四个页面阶段（viewStage）
+ *       2. 调度本地或 Orthanc 序列加载，统一生成 ActiveSeries 与共享 volumeId
+ *       3. 将数据与控制指令分别下发给 3 个独立视口组件（Stack / 3D VR / 三视图 MPR）与顶部工具栏
+ */
 import { useEffect, useRef, useState } from 'react';
-import { Enums, RenderingEngine, Types, cache, setVolumesForViewports, volumeLoader, utilities as csUtilities } from '@cornerstonejs/core';
+import { cache, utilities as csUtilities } from '@cornerstonejs/core';
+import cornerstoneDICOMImageLoader from '@cornerstonejs/dicom-image-loader';
 import { initCornerstone } from './services/cornerstoneInit';
-import {
-    Enums as ToolEnums,
-    ToolGroupManager,
-    WindowLevelTool,
-    PanTool,
-    ZoomTool,
-    StackScrollTool,
-    LengthTool,
-    CrosshairsTool,
-} from '@cornerstonejs/tools';
+import { resizeSharedRenderingEngine } from './services/engineManager';
 import {
   DicomJson,
   fetchSeries,
@@ -18,386 +16,423 @@ import {
   fetchStudies,
   getTagString,
 } from './services/dicomApi';
+import { LocalSeriesGroup, parseLocalDicomFiles } from './services/localDicomLoader';
+import { buildSharedVolume, releaseSharedVolume } from './services/volumeManager';
+import { StackViewportPanel } from './components/StackViewportPanel';
+import { Volume3DViewportPanel } from './components/Volume3DViewportPanel';
+import { MprViewportPanel } from './components/MprViewportPanel';
+import { TopToolbar } from './components/TopToolbar';
+import { UploadOverlay } from './components/UploadOverlay';
+import { HistorySidebar } from './components/HistorySidebar';
+import type {
+  ActiveSeries,
+  LayoutMode,
+  ViewStage,
+  VoiCommand,
+  VoiRangeValue,
+} from './types/viewer';
 
-//定义引擎和切片id
-const ENGINE_ID = 'MY_RENDERING_ENGINE';
-const STACK_VIEWPORT_ID = 'STACK_VP';
-//定义3D视图ID
-const AXIAL_VP_ID = 'VOLUME_AXIAL_VP';
-const SAGITTAL_VP_ID = 'VOLUME_SAGITTAL_VP';
-const CORONAL_VP_ID = 'VOLUME_CORONAL_VP';
-const VOLUME_VP_IDS = [AXIAL_VP_ID, SAGITTAL_VP_ID, CORONAL_VP_ID];
-//定义切片工具ID
-const STACK_TOOL_GROUP_ID = 'STACK_TOOL_GROUP';
-//定义3D工具ID
-const VOLUME_TOOL_GROUP_ID = 'VOLUME_TOOL_GROUP';
+export default function App() {
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const filesInputRef = useRef<HTMLInputElement | null>(null);
+  const volumeSeqRef = useRef(0);
+  const activeVolumeIdRef = useRef<string | null>(null);
 
-//左键工具栏：调窗，测距，缩放，平移
-type LeftTool = 'WindowLevel' | 'Length' | 'Zoom' | 'Pan';
-//三种模式：同屏/仅切片/仅3D
-type LayoutMode = 'split' | 'stack' | 'volume';
+  // 页面阶段：一进来默认显示居中的「上传」页面
+  const [viewStage, setViewStage] = useState<ViewStage>('upload');
+  const [hasLoadedAny, setHasLoadedAny] = useState(false);
 
-export default function App(){
-    const stackElRef = useRef<HTMLDivElement | null>(null);
-    const engineRef = useRef<RenderingEngine | null>(null);
-    //三视图Ref
-    const axialElRef = useRef<HTMLDivElement | null>(null);
-    const sagittalElRef = useRef<HTMLDivElement | null>(null);
-    const coronalElRef = useRef<HTMLDivElement | null>(null);
+  // 本地导入序列状态（会话级历史，按 SeriesInstanceUID 去重）
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [localSeriesList, setLocalSeriesList] = useState<LocalSeriesGroup[]>([]);
+  const [selectedLocalUid, setSelectedLocalUid] = useState<string>('');
+  const [scanStatus, setScanStatus] = useState<string>('');
 
-    //VolumeID 记录
-    const stageRef = useRef<HTMLDivElement | null>(null);
-    const currentVolumeIdRef = useRef<string | null>(null);
+  // Orthanc 备用选择状态
+  const [studies, setStudies] = useState<DicomJson[]>([]);
+  const [selectedStudyUid, setSelectedStudyUid] = useState<string>('');
+  const [seriesList, setSeriesList] = useState<DicomJson[]>([]);
+  const [orthancStatus, setOrthancStatus] = useState<string>('');
 
-    //布局与提示状态
-    const [layoutMode, setLayoutMode] = useState<LayoutMode>('split');
-    const [volumeStatus, setVolumeStatus] = useState<string>('等待选择多层 CT / MR 序列...');
-    
-    const [studies, setStudies] = useState<DicomJson[]>([])
-    const [selectedStudyUid, setSelectedStudyUid] = useState<string>('');
-    const [seriesList, setSeriesList] = useState<DicomJson[]>([]);
-    const [selectedSeriesUid, setSelectedSeriesUid] = useState<string>('');
+  // 当前加载序列与共享 3D Volume 状态
+  const [activeSeries, setActiveSeries] = useState<ActiveSeries | null>(null);
+  const [sharedVolumeId, setSharedVolumeId] = useState<string | null>(null);
+  const [volumeStatus, setVolumeStatus] = useState<string>('等待选择多层序列...');
 
-    //记录左键工具和实时窗宽窗位
-    const [leftTool, setLeftTool] = useState<LeftTool>('WindowLevel');
-    const [voiText, setVoiText] = useState<string>('');
+  // 布局与全局同步指令（窗宽预设 / 复位）
+  const [layoutMode, setLayoutMode] = useState<LayoutMode>('split');
+  const [stackStatusText, setStackStatusText] = useState<string>('就绪');
+  const [voiText, setVoiText] = useState<string>('');
+  const [autoVoiRange, setAutoVoiRange] = useState<VoiRangeValue | undefined>(undefined);
+  const [voiCommand, setVoiCommand] = useState<VoiCommand | null>(null);
+  const [resetTick, setResetTick] = useState<number>(0);
 
-    const [totalSlices, setTotalSlices] = useState(0);
-    const [currentSlice, setCurrentSlice] = useState(0);
-    const [message, setMessage] = useState('请先在左侧点击一个检查，再选择一个序列');
+  // 1. 提前预热 Cornerstone3D 全局初始化，卸载时释放共享 Volume 缓存
+  useEffect(() => {
+    void initCornerstone();
+    return () => {
+      releaseSharedVolume(activeVolumeIdRef.current);
+      activeVolumeIdRef.current = null;
+    };
+  }, []);
 
-    //初始化cornerstone3D，绑定StackViewport
-    useEffect(() => {
-        const element = stackElRef.current;
-        if (!element) return;
-        //防止StrictMode两次挂载时更新
-        let cancelled = false;
+  // 侧栏展开/收起时重算画布尺寸，保证 2D / 3D / MPR 铺满剩余空间
+  useEffect(() => {
+    const raf = requestAnimationFrame(() => {
+      resizeSharedRenderingEngine();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [sidebarOpen]);
 
-        async function setup(){
-            await initCornerstone();
-            if(cancelled) return;
+  // 2. 响应 activeSeries 变化，统一构建并共享 volumeId 给 3D 立体和三视图 MPR 组件
+  useEffect(() => {
+    if (!activeSeries) return;
+    const seq = ++volumeSeqRef.current;
 
-            //清理残留旧工具组
-            ToolGroupManager.destroyToolGroup(STACK_TOOL_GROUP_ID);
+    async function prepareSharedVolume() {
+      const prevVolumeId = activeVolumeIdRef.current;
+      activeVolumeIdRef.current = null;
 
-            const engine = new RenderingEngine(ENGINE_ID);
-            engineRef.current = engine;
+      // 先把传给子视口的 volumeId 置空，让 3D 和 MPR 卸载旧 Actor，再释放缓存防悬空引用
+      setSharedVolumeId(null);
+      if (prevVolumeId) {
+        await new Promise((r) => setTimeout(r, 0));
+        releaseSharedVolume(prevVolumeId);
+      }
+      if (seq !== volumeSeqRef.current) return;
 
-            engine.enableElement({
-                viewportId: STACK_VIEWPORT_ID,
-                type: Enums.ViewportType.STACK,
-                element: element!,
-            });
-
-            //创建新工具组并加入工具
-            const toolGroup = ToolGroupManager.createToolGroup(STACK_TOOL_GROUP_ID)!;
-            toolGroup.addTool(WindowLevelTool.toolName);
-            toolGroup.addTool(PanTool.toolName);
-            toolGroup.addTool(ZoomTool.toolName);
-            toolGroup.addTool(StackScrollTool.toolName);
-            toolGroup.addTool(LengthTool.toolName);
-
-            //配置默认鼠标按键绑定
-            //左键调窗
-            toolGroup.setToolActive(WindowLevelTool.toolName,{
-                bindings: [{ mouseButton: ToolEnums.MouseBindings.Primary}],
-            });
-            //中键平移
-            toolGroup.setToolActive(PanTool.toolName, {
-                bindings: [{ mouseButton: ToolEnums.MouseBindings.Auxiliary}],
-            });
-            //右键缩放
-            toolGroup.setToolActive(ZoomTool.toolName, {
-                bindings: [{ mouseButton: ToolEnums.MouseBindings.Secondary}],
-            });
-            //滚轮切层
-            toolGroup.setToolActive(StackScrollTool.toolName, {
-                bindings: [{ mouseButton: ToolEnums.MouseBindings.Wheel}],
-            });
-            //测距设为passive
-            toolGroup.setToolPassive(LengthTool.toolName);
-            //窗口视图挂入工具组
-            toolGroup.addViewport(STACK_VIEWPORT_ID, ENGINE_ID);
-        }
-
-        setup().catch((err) => setMessage(`引擎初始化失败: ${String(err)}`));
-
-        //监听滚轮/代码切层事件，然后自动同步滑块和层号
-        const onNewImage = (evt: Event) => {
-            const detail = (evt as CustomEvent).detail as { imageIdIndex?: number} | undefined;
-            if (typeof detail?. imageIdIndex === 'number'){
-                setCurrentSlice(detail.imageIdIndex);
-            }
-            updateVoiDisplay();
-        };
-
-        //监听鼠标拖动调窗事件，然后自动更新WW/WL文本
-        const onVoiModified = () => {
-            updateVoiDisplay();
-        };
-
-        element.addEventListener(Enums.Events.STACK_NEW_IMAGE, onNewImage);
-        element.addEventListener(Enums.Events.VOI_MODIFIED, onVoiModified);
-
-        const ro = new ResizeObserver(() => {
-            try {
-                engineRef.current?.resize(true, false);
-            } catch {
-                // ignore during teardown
-            }
-        });
-        ro.observe(element);
-
-        return () => {
-            cancelled = true;
-            ro.disconnect();
-            element.removeEventListener(Enums.Events.STACK_NEW_IMAGE, onNewImage);
-            element.removeEventListener(Enums.Events.VOI_MODIFIED, onVoiModified);
-            ToolGroupManager.destroyToolGroup(STACK_TOOL_GROUP_ID);
-            engineRef.current?.destroy();
-            engineRef.current = null;
-        };
-    },[]);
-
-    //启动拉取列表
-    useEffect(() => {
-        fetchStudies()
-            .then(setStudies)
-            .catch((err) => setMessage(`获取检查列表失败: ${String(err)}`));
-    }, []);
-
-    //点击案例加载下拉序列列表
-    async function handleSelectStudy(studyUid: string){
-        setSelectedStudyUid(studyUid);
-        setSelectedSeriesUid('');
-        setSeriesList([]);
-        try{
-            const list = await fetchSeries(studyUid);
-            setSeriesList(list);
-        } catch(err) {
-            setMessage(`获取序列失败: ${String(err)}`)
-        }
-    }
-
-    //点击某个序列之后，拉取imageid并且放进stackviewport中间进行渲染
-    async function handleSelectSeries(seriesUid: string){
-        setSelectedSeriesUid(seriesUid);
-        setMessage('正在加载并解码 DICOM 序列...');
-        try {
-            const imageIds = await fetchSeriesImageIds(selectedStudyUid, seriesUid);
-            const vp = engineRef.current?.getViewport(STACK_VIEWPORT_ID) as
-                | Types.IStackViewport
-                | undefined;
-            if (!vp) throw new Error('StackViewport 尚未初始化');
-
-            await vp.setStack(imageIds, 0);
-            vp.resetCamera();
-            vp.render();
-            updateVoiDisplay();
-
-            setTotalSlices(imageIds.length);
-            setCurrentSlice(0);
-            setMessage(`加载完成：共 ${imageIds.length} 层/帧`);
-        } catch (err) {
-            setTotalSlices(0);
-            setMessage(`渲染失败: ${String(err)}`);
-        }
-    }
-
-    //拖动滑块切换切片
-    async function handleSliceChange(index: number){
-        setCurrentSlice(index);
-        const vp = engineRef.current?.getViewport(STACK_VIEWPORT_ID) as
-            | Types.IStackViewport
-            | undefined;
-        if (!vp) return;
-        await vp.setImageIdIndex(index);
-    }
-
-    //切换左键绑定工具，其余保留
-    function handleSelectLeftTool(next: LeftTool) {
-        setLeftTool(next);
-        const tg = ToolGroupManager.getToolGroup(STACK_TOOL_GROUP_ID);
-        if (!tg) return;
-
-        // 4 个工具都先 setToolPassive，清掉残留的左键 (Primary)，中键平移和右键缩放会自动保留
-        tg.setToolPassive(WindowLevelTool.toolName);
-        tg.setToolPassive(LengthTool.toolName);
-        tg.setToolPassive(PanTool.toolName);
-        tg.setToolPassive(ZoomTool.toolName);
-
-        // 把当前选中工具绑到左键
-        const map: Record<LeftTool, string> = {
-            WindowLevel: WindowLevelTool.toolName,
-            Length: LengthTool.toolName,
-            Zoom: ZoomTool.toolName,
-            Pan: PanTool.toolName,
-        };
-        tg.setToolActive(map[next], {
-            bindings: [{ mouseButton: ToolEnums.MouseBindings.Primary }],
-        });
-    }
-
-    //一键应用窗宽窗位预设（WW：Window Width窗宽，WL：Window Level窗位,有时候也称为Window Center）
-    function applyWindowPreset(ww: number, wl: number) {
-        const vp = engineRef.current?.getViewport(STACK_VIEWPORT_ID) as
-            | Types.IStackViewport
-            | undefined;
-        if (!vp) return;
-        const voiRange = csUtilities.windowLevel.toLowHighRange(ww, wl);
-        vp.setProperties({ voiRange });
-        vp.render();
-        updateVoiDisplay();
-    }
-
-    //一键复位相机和窗宽窗位
-    function handleReset(){
-        const vp = engineRef.current?.getViewport(STACK_VIEWPORT_ID) as
-            | Types.IStackViewport
-            | undefined;
-        if (!vp) return;
-        vp.resetCamera();
-        vp.resetProperties();
-        vp.render();
-        updateVoiDisplay();
-    }
-    
-    //读取WW/WL给事件回调复位
-    function updateVoiDisplay(){
-        const vp = engineRef.current?.getViewport(STACK_VIEWPORT_ID) as
-            | Types.IStackViewport
-            | undefined;
-        if (!vp) return;
-        const { voiRange } = vp.getProperties();
-        if (!voiRange) return;
-        const { windowWidth, windowCenter } = csUtilities.windowLevel.toWindowLevel(
-            voiRange.lower,
-            voiRange.upper
+      if (!activeSeries!.canBuildVolume || activeSeries!.imageIds.length < 2) {
+        setVolumeStatus(
+          activeSeries!.volumeBlockedReason ||
+            '当前序列仅 1 张切片，仅支持 2D Stack（MPR / 3D 至少需要多层连续切片）'
         );
-        if (Number.isFinite(windowWidth) && Number.isFinite(windowCenter)){
-            setVoiText(`WW: ${Math.round(windowWidth)} / WL: ${Math.round(windowCenter)}`)
+        return;
+      }
+
+      try {
+        await initCornerstone();
+        if (seq !== volumeSeqRef.current) return;
+
+        const volumeId = await buildSharedVolume(
+          activeSeries!.imageIds,
+          activeSeries!.source,
+          (statusMsg) => {
+            if (seq === volumeSeqRef.current) setVolumeStatus(statusMsg);
+          }
+        );
+
+        if (seq !== volumeSeqRef.current) {
+          releaseSharedVolume(volumeId);
+          return;
         }
+
+        activeVolumeIdRef.current = volumeId;
+        setSharedVolumeId(volumeId);
+        setVolumeStatus(`3D Volume 已就绪（${activeSeries!.imageIds.length} 层）`);
+      } catch (err) {
+        if (seq === volumeSeqRef.current) {
+          setVolumeStatus(`当前序列不支持 3D Volume 重建: ${String(err)}`);
+        }
+      }
     }
 
-    return (
-    <div style={{ display: 'flex', height: '100vh', background: '#0b1120', color: '#e2e8f0', fontFamily: 'sans-serif' }}>
-      {/* 左侧目录栏 */}
-      <aside style={{ width: 320, borderRight: '1px solid #1e293b', padding: 16, overflowY: 'auto', flexShrink: 0 }}>
-        <h2 style={{ marginTop: 0, fontSize: 16 }}>第 2 关：2D Stack 渲染</h2>
-        {studies.map((s) => {
-          const studyUid = getTagString(s, '0020000D');
-          const isOpen = studyUid === selectedStudyUid;
-          return (
-            <div key={studyUid} style={{ marginBottom: 10 }}>
-              <button
-                onClick={() => handleSelectStudy(studyUid)}
-                style={{
-                  width: '100%',
-                  textAlign: 'left',
-                  padding: '8px 10px',
-                  background: isOpen ? '#1e3a5f' : '#111827',
-                  color: '#e2e8f0',
-                  border: '1px solid #334155',
-                  borderRadius: 6,
-                  cursor: 'pointer',
-                }}
-              >
-                <strong>{getTagString(s, '00100010', '未命名')}</strong>
-                <div style={{ fontSize: 12, color: '#94a3b8' }}>
-                  {getTagString(s, '00081030', '无描述')}
-                </div>
-              </button>
+    void prepareSharedVolume();
+  }, [activeSeries]);
 
-              {isOpen && (
-                <div style={{ paddingLeft: 12, marginTop: 6 }}>
-                  {seriesList.map((ser) => {
-                    const serUid = getTagString(ser, '0020000E');
-                    const active = serUid === selectedSeriesUid;
-                    return (
-                      <button
-                        key={serUid}
-                        onClick={() => handleSelectSeries(serUid)}
-                        style={{
-                          display: 'block',
-                          width: '100%',
-                          textAlign: 'left',
-                          marginBottom: 4,
-                          padding: '6px 8px',
-                          background: active ? '#0284c7' : '#0f172a',
-                          color: '#f8fafc',
-                          border: '1px solid #1e293b',
-                          borderRadius: 5,
-                          cursor: 'pointer',
-                          fontSize: 12.5,
-                        }}
-                      >
-                        [{getTagString(ser, '00080060')}] {getTagString(ser, '0008103E', '未命名序列')}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </aside>
+  // 选中任意序列的统一入口
+  function activateSeries(series: ActiveSeries) {
+    setAutoVoiRange(undefined);
+    setVoiText('');
+    setActiveSeries(series);
+    setHasLoadedAny(true);
+    setViewStage('viewer');
+  }
 
-      {/* 右侧视口区 */}
-      <main style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'flex-start', padding: 16, overflowY: 'auto' }}>
-        <div style={{ display: 'flex', gap: 12, marginBottom: 10, fontSize: 13.5, flexShrink: 0 }}>
-          <span style={{ color: '#7dd3fc' }}>{message}</span>
-          {voiText && <span style={{ color: '#94a3b8' }}>| {voiText}</span>}
-        </div>
+  // 处理上传的本地文件数组（支持文件夹选择、多文件选择、拖拽文件夹；按 SeriesInstanceUID 去重合并进历史侧栏）
+  async function handleIncomingFiles(files: File[]) {
+    if (!files.length) return;
+    setScanStatus(`正在扫描 ${files.length} 个文件...`);
+    try {
+      const groups = await parseLocalDicomFiles(files, (done, total) => {
+        setScanStatus(`正在解析 DICOM 头部 ${done} / ${total}...`);
+      });
+      if (!groups.length) {
+        setScanStatus('未在所选文件夹中发现有效像素 DICOM 文件，请重试。');
+        return;
+      }
 
-        {/* 工具栏 */}
-        <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap', flexShrink: 0 }}>
-            {(['WindowLevel', 'Length', 'Zoom', 'Pan'] as LeftTool[]).map((tool) => (
-                <button
-                    key={tool}
-                    onClick={() => handleSelectLeftTool(tool)}
-                    style={{
-                        padding: '5px 12px',
-                        borderRadius: 6,
-                        border: '1px solid #334155',
-                        background: leftTool === tool ? '#0284c7' : '#1e293b',
-                        color: '#f8fafc',
-                        cursor: 'pointer',
-                    }}
-                >
-                    {tool === 'WindowLevel' ? '调窗' : tool === 'Length' ? '测距' : tool === 'Zoom' ? '缩放' : '平移'}
-                </button>
-            ))}
+      // 按 SeriesInstanceUID 去重合并到历史上传列表，避免重复上传产生冗余条目
+      setLocalSeriesList((prev) => {
+        const merged = new Map<string, LocalSeriesGroup>();
+        prev.forEach((item) => merged.set(item.seriesUid, item));
+        groups.forEach((item) => merged.set(item.seriesUid, item));
+        return Array.from(merged.values()).sort(
+          (a, b) =>
+            a.modality.localeCompare(b.modality) ||
+            a.patientName.localeCompare(b.patientName) ||
+            a.seriesDescription.localeCompare(b.seriesDescription)
+        );
+      });
+      setScanStatus('');
 
-            <span style={{ color: '#475569' }}>|</span>
-            <button onClick={() => applyWindowPreset(1500, -600)} style={{ padding: '5px 10px', borderRadius: 6, border: '1px solid #334155', background: '#1e293b', color: '#f8fafc', cursor: 'pointer' }}>肺窗</button>
-            <button onClick={() => applyWindowPreset(400, 40)} style={{ padding: '5px 10px', borderRadius: 6, border: '1px solid #334155', background: '#1e293b', color: '#f8fafc', cursor: 'pointer' }}>纵隔窗</button>
-            <button onClick={() => applyWindowPreset(2000, 400)} style={{ padding: '5px 10px', borderRadius: 6, border: '1px solid #334155', background: '#1e293b', color: '#f8fafc', cursor: 'pointer' }}>骨窗</button>
-            <button onClick={handleReset} style={{ padding: '5px 10px', borderRadius: 6, border: '1px solid #334155', background: '#334155', color: '#f8fafc', cursor: 'pointer' }}>复位</button>
-        </div>
+      // 本次上传仅 1 组序列时直接打开阅片；本次上传包含多组序列时展示「选择序列」列表
+      if (groups.length === 1) {
+        handleSelectLocalSeries(groups[0]);
+      } else {
+        setViewStage('select-series');
+      }
+    } catch (err) {
+      setScanStatus(`解析失败: ${String(err)}`);
+    }
+  }
 
-        {/* Cornerstone 挂载容器：必须有明确的非 0 宽高 */}
-        <div
-          ref={stackElRef}
-          onContextMenu={(e) => e.preventDefault()}
-          style={{ width: 500, height: 500, position: 'relative', overflow: 'hidden', background: '#000', border: '1px solid #334155', flexShrink: 0 }}
+  // 从历史侧栏移除单条序列
+  function handleRemoveLocalSeries(seriesUid: string) {
+    setLocalSeriesList((prev) => prev.filter((item) => item.seriesUid !== seriesUid));
+    if (selectedLocalUid === seriesUid) {
+      setSelectedLocalUid('');
+    }
+  }
+
+  // 一键清空历史上传列表并释放本地 File 句柄与图像缓存
+  function handleClearLocalHistory() {
+    setLocalSeriesList([]);
+    setSelectedLocalUid('');
+    if (activeSeries?.source === 'local') {
+      setActiveSeries(null);
+      setSharedVolumeId(null);
+      releaseSharedVolume(activeVolumeIdRef.current);
+      activeVolumeIdRef.current = null;
+      setVoiText('');
+      setStackStatusText('已清空历史上传记录');
+      setVolumeStatus('等待选择多层序列...');
+    }
+    try {
+      cornerstoneDICOMImageLoader.wadouri.fileManager.purge();
+      cache.purgeCache();
+    } catch {
+      // ignore
+    }
+  }
+
+  function handleSelectLocalSeries(group: LocalSeriesGroup) {
+    setSelectedLocalUid(group.seriesUid);
+    activateSeries({
+      id: `local:${group.seriesUid}:${Date.now()}`,
+      title: `[${group.modality}] ${group.seriesDescription} · ${group.patientName}`,
+      modality: group.modality,
+      source: 'local',
+      imageIds: group.imageIds,
+      canBuildVolume: group.canBuildVolume,
+      volumeBlockedReason: group.volumeBlockedReason,
+      defaultWW: group.defaultWW,
+      defaultWL: group.defaultWL,
+      slope: group.slope,
+      intercept: group.intercept,
+      photometric: group.photometric,
+    });
+  }
+
+  // 打开 Orthanc PACS 备用序列选择
+  async function handleOpenOrthancPicker() {
+    setViewStage('orthanc-picker');
+    setOrthancStatus('正在连接 Orthanc PACS...');
+    try {
+      const list = await fetchStudies();
+      setStudies(list);
+      setOrthancStatus(list.length ? `已连接 Orthanc，共 ${list.length} 条检查` : 'Orthanc 中暂无影像');
+    } catch (err) {
+      setOrthancStatus(`无法连接 Orthanc（请确认 Docker Orthanc 已启动）: ${String(err)}`);
+    }
+  }
+
+  // 点击案例加载下拉序列列表
+  async function handleSelectStudy(studyUid: string) {
+    setSelectedStudyUid(studyUid);
+    setSeriesList([]);
+    try {
+      setSeriesList(await fetchSeries(studyUid));
+    } catch (err) {
+      setOrthancStatus(`获取序列失败: ${String(err)}`);
+    }
+  }
+
+  // 点击某个 Orthanc 序列，拉取 imageIds 并下发给各视口组件
+  async function handleSelectOrthancSeries(ser: DicomJson) {
+    const serUid = getTagString(ser, '0020000E');
+    const mod = getTagString(ser, '00080060', 'OT');
+    const desc = getTagString(ser, '0008103E', '未命名序列');
+    try {
+      const imageIds = await fetchSeriesImageIds(selectedStudyUid, serUid);
+      activateSeries({
+        id: `orthanc:${serUid}:${Date.now()}`,
+        title: `[${mod}] ${desc} (Orthanc)`,
+        modality: mod,
+        source: 'orthanc',
+        imageIds,
+        canBuildVolume: imageIds.length >= 2,
+      });
+    } catch (err) {
+      setStackStatusText(`Orthanc 加载失败: ${String(err)}`);
+    }
+  }
+
+  // 一键应用窗宽窗位预设（WW：Window Width窗宽，WL：Window Level窗位）
+  function handleApplyWindowPreset(ww: number, wl: number) {
+    const range = csUtilities.windowLevel.toLowHighRange(ww, wl);
+    setVoiCommand((prev) => ({ range, tick: (prev?.tick ?? 0) + 1 }));
+  }
+
+  // 一键复位相机、窗宽窗位与 3D 视角
+  function handleResetAll() {
+    setResetTick((t) => t + 1);
+  }
+
+  return (
+    <div
+      style={{
+        height: '100vh',
+        width: '100vw',
+        display: 'flex',
+        flexDirection: 'column',
+        background: '#0b1120',
+        color: '#e2e8f0',
+        fontFamily: 'sans-serif',
+        overflow: 'hidden',
+        position: 'relative',
+      }}
+    >
+      {/* 隐藏的本地文件夹 / 多文件选择器 */}
+      <input
+        ref={folderInputRef}
+        type="file"
+        multiple
+        {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const files = e.target.files ? Array.from(e.target.files) : [];
+          void handleIncomingFiles(files);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={filesInputRef}
+        type="file"
+        multiple
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const files = e.target.files ? Array.from(e.target.files) : [];
+          void handleIncomingFiles(files);
+          e.target.value = '';
+        }}
+      />
+
+      {/* 顶部全局导航与窗口切换栏 */}
+      <TopToolbar
+        sidebarOpen={sidebarOpen}
+        localSeriesCount={localSeriesList.length}
+        activeSeriesTitle={activeSeries?.title ?? ''}
+        activeModality={activeSeries?.modality ?? ''}
+        stackStatusText={stackStatusText}
+        voiText={voiText}
+        layoutMode={layoutMode}
+        onToggleSidebar={() => setSidebarOpen((v) => !v)}
+        onOpenUpload={() => setViewStage('upload')}
+        onOpenSeriesPicker={() => setViewStage('select-series')}
+        onOpenOrthancPicker={() => void handleOpenOrthancPicker()}
+        onChangeLayoutMode={setLayoutMode}
+        onApplyWindowPreset={handleApplyWindowPreset}
+        onReset={handleResetAll}
+      />
+
+      {/* 主体区：左侧可折叠历史上传侧栏 + 右侧核心视口舞台 */}
+      <div style={{ flex: 1, minHeight: 0, display: 'flex', overflow: 'hidden' }}>
+        <HistorySidebar
+          open={sidebarOpen}
+          seriesList={localSeriesList}
+          selectedSeriesUid={selectedLocalUid}
+          onSelectSeries={handleSelectLocalSeries}
+          onRemoveSeries={handleRemoveLocalSeries}
+          onClearAll={handleClearLocalHistory}
+          onAppendFolder={() => folderInputRef.current?.click()}
+          onClose={() => setSidebarOpen(false)}
         />
 
-        {totalSlices > 1 && (
-          <div style={{ marginTop: 12, width: 500, display: 'flex', alignItems: 'center', gap: 12, flexShrink: 0 }}>
-            <span style={{ fontSize: 13 }}>
-              切片 {currentSlice + 1} / {totalSlices}
-            </span>
-            <input
-              type="range"
-              min={0}
-              max={totalSlices - 1}
-              value={currentSlice}
-              onChange={(e) => handleSliceChange(Number(e.target.value))}
-              style={{ flex: 1 }}
+        {/* 核心视口舞台：3 个独立 Viewport 组件常驻，切窗不销毁 WebGL 上下文 */}
+        <main
+          style={{
+            flex: 1,
+            minWidth: 0,
+            minHeight: 0,
+            position: 'relative',
+            margin: 12,
+          }}
+        >
+          {/* 主窗口：左侧 2D Stack + 右侧 3D 立体模型（两者为完全解耦的独立组件） */}
+          <div
+            style={{
+              position: 'absolute',
+              inset: 0,
+              display: 'flex',
+              gap: 12,
+              visibility: layoutMode === 'mpr' ? 'hidden' : 'visible',
+              pointerEvents: layoutMode === 'mpr' ? 'none' : 'auto',
+              zIndex: layoutMode === 'mpr' ? 0 : 2,
+            }}
+          >
+            <StackViewportPanel
+              series={activeSeries}
+              visible={layoutMode !== 'vr'}
+              voiCommand={voiCommand}
+              resetTick={resetTick}
+              onApplyWindowPreset={handleApplyWindowPreset}
+              onVoiTextChange={setVoiText}
+              onAutoVoiRange={setAutoVoiRange}
+              onStatusChange={setStackStatusText}
+            />
+
+            <Volume3DViewportPanel
+              volumeId={sharedVolumeId}
+              volumeStatus={volumeStatus}
+              modality={activeSeries?.modality ?? 'MR'}
+              visible={layoutMode !== 'stack'}
+              resetTick={resetTick}
             />
           </div>
-        )}
-      </main>
+
+          {/* 独立三视图 MPR 窗口（独立组件，共享同一个 sharedVolumeId） */}
+          <MprViewportPanel
+            volumeId={sharedVolumeId}
+            volumeStatus={volumeStatus}
+            visible={layoutMode === 'mpr' && viewStage === 'viewer'}
+            autoVoiRange={autoVoiRange}
+            voiCommand={voiCommand}
+            resetTick={resetTick}
+          />
+        </main>
+      </div>
+
+      {/* 全屏覆盖层：上传页 / 序列选择页 / Orthanc PACS 选择页 */}
+      <UploadOverlay
+        viewStage={viewStage}
+        hasLoadedAny={hasLoadedAny}
+        scanStatus={scanStatus}
+        localSeriesList={localSeriesList}
+        selectedLocalUid={selectedLocalUid}
+        studies={studies}
+        selectedStudyUid={selectedStudyUid}
+        seriesList={seriesList}
+        orthancStatus={orthancStatus}
+        onTriggerFolderPick={() => folderInputRef.current?.click()}
+        onTriggerFilesPick={() => filesInputRef.current?.click()}
+        onDropFiles={(files) => void handleIncomingFiles(files)}
+        onSelectLocalSeries={handleSelectLocalSeries}
+        onOpenOrthancPicker={() => void handleOpenOrthancPicker()}
+        onSelectStudy={(uid) => void handleSelectStudy(uid)}
+        onSelectOrthancSeries={(ser) => void handleSelectOrthancSeries(ser)}
+        onCloseToViewer={() => setViewStage('viewer')}
+        onBackToUpload={() => setViewStage('upload')}
+      />
     </div>
   );
 }

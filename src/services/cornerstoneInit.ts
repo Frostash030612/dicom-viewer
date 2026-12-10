@@ -1,3 +1,8 @@
+/**
+ * 文件说明：Cornerstone3D v5 全局初始化模块（src/services/cornerstoneInit.ts）
+ * 职责：单例初始化 @cornerstonejs/core 渲染引擎、流式 Volume 加载器、DICOM Web Worker 解码器池，
+ *       以及 @cornerstonejs/tools 并全局注册所有交互工具类。
+ */
 import {
     init as csRenderInit,
     volumeLoader,
@@ -12,6 +17,7 @@ import {
     StackScrollTool,
     LengthTool,
     CrosshairsTool,
+    TrackballRotateTool,
 } from '@cornerstonejs/tools';
 import cornerstoneDICOMImageLoader from '@cornerstonejs/dicom-image-loader';
 
@@ -32,7 +38,8 @@ export async function initCornerstone() {
 
     //初始化DICOM解码器和Web Worker池
     cornerstoneDICOMImageLoader.init({
-        maxWebWorkers: Math.min(navigator.hardwareConcurrency || 4,4),
+        maxWebWorkers: Math.min(navigator.hardwareConcurrency || 4, 4),
+        useLegacyMetadataProvider: true,
     });
 
     //初始化工具模块
@@ -44,6 +51,7 @@ export async function initCornerstone() {
     addTool(StackScrollTool);
     addTool(LengthTool);
     addTool(CrosshairsTool);
+    addTool(TrackballRotateTool);
 
     initialized = true;
 }
