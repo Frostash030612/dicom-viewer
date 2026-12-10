@@ -16,8 +16,8 @@ echo "[OK] 检测到 Node.js $(node -v)"
 
 # 2. 检查 pnpm
 if ! command -v pnpm >/dev/null 2>&1; then
-  echo "[提示] 未检测到 pnpm，正在自动全局安装..."
-  npm install -g pnpm
+  echo "[提示] 未检测到 pnpm，正在自动全局安装（使用 npmmirror 镜像）..."
+  npm install -g pnpm --registry=https://registry.npmmirror.com
 fi
 echo "[OK] 检测到 pnpm v$(pnpm -v)"
 

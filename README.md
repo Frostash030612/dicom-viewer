@@ -39,6 +39,7 @@
 
 ```text
 dicom-viewer/
+├── .npmrc                              # 依赖镜像配置（默认 npmmirror 加速 + @cornerstonejs 官方源兜底）
 ├── index.html                          # HTML 入口页面（挂载 #root）
 ├── package.json                        # 依赖清单、scripts 与 packageManager 声明
 ├── pnpm-lock.yaml                      # pnpm 精确依赖锁文件
@@ -111,10 +112,10 @@ dicom-viewer/
 
 ```bash
 # 1. 克隆并进入项目目录
-git clone <你的仓库地址>
+git clone https://github.com/Frostash030612/dicom-viewer.git
 cd dicom-viewer
 
-# 2. 安装依赖（自动按 pnpm-lock.yaml 与 pnpm-workspace.yaml 还原环境）
+# 2. 安装依赖（已内置 .npmrc：常规依赖走 npmmirror 镜像，@cornerstonejs 走官方源兜底）
 pnpm install
 
 # 3. 启动开发服务器（监听 0.0.0.0:5173）

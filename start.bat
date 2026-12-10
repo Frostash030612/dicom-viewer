@@ -26,8 +26,8 @@ echo [OK] 检测到 Node.js %NODE_VER%
 :: 2. 检查 pnpm（若未安装则自动通过 npm 安装）
 where pnpm >nul 2>nul
 if %errorlevel% neq 0 (
-    echo [提示] 未检测到 pnpm，正在自动为您全局安装 pnpm ...
-    call npm install -g pnpm
+    echo [提示] 未检测到 pnpm，正在自动为您全局安装 pnpm（使用 npmmirror 镜像）...
+    call npm install -g pnpm --registry=https://registry.npmmirror.com
     if %errorlevel% neq 0 (
         echo [错误] pnpm 安装失败，请检查网络连接后重试。
         pause
