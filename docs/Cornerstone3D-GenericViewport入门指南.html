@@ -1,0 +1,1174 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cornerstone3D v5 Generic Viewport 入门指南</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --surface: #111827;
+      --surface-2: #1e293b;
+      --border: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-2: #818cf8;
+      --green: #34d399;
+      --amber: #fbbf24;
+      --rose: #fb7185;
+      --code-bg: #020617;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: radial-gradient(circle at top right, #172554 0%, var(--bg) 42%);
+      color: var(--text);
+      line-height: 1.7;
+      padding: 32px 20px 80px;
+    }
+
+    .container {
+      max-width: 1080px;
+      margin: 0 auto;
+    }
+
+    /* Header / Hero */
+    .hero {
+      background: linear-gradient(135deg, rgba(30, 41, 59, 0.92), rgba(15, 23, 42, 0.96));
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 36px 40px;
+      margin-bottom: 28px;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .hero::after {
+      content: "";
+      position: absolute;
+      top: -60px;
+      right: -60px;
+      width: 240px;
+      height: 240px;
+      background: radial-gradient(circle, rgba(56, 189, 248, 0.18), transparent 70%);
+      pointer-events: none;
+    }
+
+    .badge-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.12);
+      color: var(--accent);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+    }
+
+    .badge.purple {
+      background: rgba(129, 140, 248, 0.12);
+      color: var(--accent-2);
+      border-color: rgba(129, 140, 248, 0.3);
+    }
+
+    .badge.green {
+      background: rgba(52, 211, 153, 0.12);
+      color: var(--green);
+      border-color: rgba(52, 211, 153, 0.3);
+    }
+
+    h1 {
+      font-size: 30px;
+      line-height: 1.3;
+      font-weight: 700;
+      margin-bottom: 10px;
+      color: #f8fafc;
+    }
+
+    .hero-sub {
+      color: var(--muted);
+      font-size: 15px;
+      max-width: 820px;
+    }
+
+    .tldr-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 14px;
+      margin-top: 24px;
+    }
+
+    .tldr-card {
+      background: rgba(2, 6, 23, 0.55);
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      border-radius: 12px;
+      padding: 16px 18px;
+    }
+
+    .tldr-card .label {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--accent);
+      margin-bottom: 6px;
+    }
+
+    .tldr-card p {
+      font-size: 14px;
+      color: #cbd5e1;
+    }
+
+    /* Navigation pills */
+    .toc {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 28px;
+    }
+
+    .toc a {
+      text-decoration: none;
+      color: #cbd5e1;
+      font-size: 13px;
+      padding: 7px 14px;
+      border-radius: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      transition: all 0.18s ease;
+    }
+
+    .toc a:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+      transform: translateY(-1px);
+    }
+
+    /* Sections */
+    section {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px 32px;
+      margin-bottom: 24px;
+    }
+
+    h2 {
+      font-size: 21px;
+      color: #f8fafc;
+      margin-bottom: 16px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    h2 .num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 700;
+      background: rgba(56, 189, 248, 0.15);
+      color: var(--accent);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      flex-shrink: 0;
+    }
+
+    h3 {
+      font-size: 16px;
+      color: #f1f5f9;
+      margin: 18px 0 8px;
+    }
+
+    p {
+      margin-bottom: 12px;
+      color: #cbd5e1;
+      font-size: 14.5px;
+    }
+
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.9em;
+      background: rgba(15, 23, 42, 0.9);
+      color: #7dd3fc;
+      padding: 2px 6px;
+      border-radius: 5px;
+      border: 1px solid rgba(56, 189, 248, 0.2);
+    }
+
+    /* Callouts */
+    .callout {
+      border-radius: 12px;
+      padding: 16px 18px;
+      margin: 16px 0;
+      border-left: 4px solid var(--accent);
+      background: rgba(56, 189, 248, 0.08);
+    }
+
+    .callout.amber {
+      border-left-color: var(--amber);
+      background: rgba(251, 191, 36, 0.08);
+    }
+
+    .callout.green {
+      border-left-color: var(--green);
+      background: rgba(52, 211, 153, 0.08);
+    }
+
+    .callout strong {
+      color: #f8fafc;
+    }
+
+    /* Mapping visual */
+    .mapping-grid {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      gap: 16px;
+      align-items: center;
+      margin: 18px 0;
+    }
+
+    .map-box {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+    }
+
+    .map-box .title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--muted);
+      margin-bottom: 10px;
+      text-transform: uppercase;
+    }
+
+    .map-box.new {
+      border-color: rgba(56, 189, 248, 0.45);
+      background: linear-gradient(180deg, rgba(56, 189, 248, 0.08), rgba(30, 41, 59, 0.85));
+    }
+
+    .map-box.new .title {
+      color: var(--accent);
+    }
+
+    .map-item {
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: rgba(2, 6, 23, 0.45);
+      margin-bottom: 8px;
+      font-size: 13.5px;
+    }
+
+    .map-item:last-child {
+      margin-bottom: 0;
+    }
+
+    .map-arrow {
+      font-size: 26px;
+      color: var(--accent);
+      font-weight: 700;
+      text-align: center;
+    }
+
+    /* Pipeline diagram */
+    .pipeline {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: stretch;
+      gap: 10px;
+      margin: 18px 0 22px;
+    }
+
+    .pipe-step {
+      flex: 1 1 135px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 12px;
+      position: relative;
+    }
+
+    .pipe-step .step-tag {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--accent);
+      margin-bottom: 4px;
+    }
+
+    .pipe-step .step-name {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: #f8fafc;
+      margin-bottom: 4px;
+    }
+
+    .pipe-step .step-desc {
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+
+    /* Four pillar cards */
+    .cards-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 16px;
+      margin-top: 14px;
+    }
+
+    .card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 20px;
+    }
+
+    .card h3 {
+      margin-top: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .pill {
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 600;
+      background: rgba(129, 140, 248, 0.16);
+      color: var(--accent-2);
+    }
+
+    .card ul {
+      padding-left: 18px;
+      color: #cbd5e1;
+      font-size: 14px;
+    }
+
+    .card li {
+      margin-bottom: 6px;
+    }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+      margin: 14px 0;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14px;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    th {
+      background: #0f172a;
+      color: #f8fafc;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    tr:last-child td {
+      border-bottom: none;
+    }
+
+    tbody tr:hover {
+      background: rgba(30, 41, 59, 0.55);
+    }
+
+    .tag-same {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--green);
+      background: rgba(52, 211, 153, 0.12);
+      border: 1px solid rgba(52, 211, 153, 0.3);
+      padding: 2px 8px;
+      border-radius: 6px;
+      margin-bottom: 4px;
+    }
+
+    .tag-change {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--amber);
+      background: rgba(251, 191, 36, 0.12);
+      border: 1px solid rgba(251, 191, 36, 0.3);
+      padding: 2px 8px;
+      border-radius: 6px;
+      margin-bottom: 4px;
+    }
+
+    /* Code compare */
+    .tabs {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+
+    .tab-btn {
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--muted);
+      padding: 7px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      transition: all 0.15s ease;
+    }
+
+    .tab-btn.active {
+      background: rgba(56, 189, 248, 0.16);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .tab-panel {
+      display: none;
+    }
+
+    .tab-panel.active {
+      display: block;
+    }
+
+    pre {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+      overflow-x: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 13px;
+      line-height: 1.65;
+      color: #e2e8f0;
+    }
+
+    .kw { color: #c084fc; }
+    .fn { color: #38bdf8; }
+    .str { color: #34d399; }
+    .cm { color: #64748b; }
+
+    /* QA Accordion */
+    details {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 18px;
+      margin-bottom: 12px;
+    }
+
+    details[open] {
+      border-color: rgba(56, 189, 248, 0.45);
+    }
+
+    summary {
+      cursor: pointer;
+      font-weight: 600;
+      color: #f8fafc;
+      font-size: 15px;
+      list-style: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+
+    summary::-webkit-details-marker {
+      display: none;
+    }
+
+    summary::after {
+      content: "+";
+      font-size: 18px;
+      color: var(--accent);
+      flex-shrink: 0;
+    }
+
+    details[open] summary::after {
+      content: "−";
+    }
+
+    details .ans {
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid rgba(148, 163, 184, 0.18);
+      font-size: 14px;
+      color: #cbd5e1;
+    }
+
+    details .ans ul {
+      padding-left: 18px;
+      margin-top: 6px;
+    }
+
+    details .ans li {
+      margin-bottom: 6px;
+    }
+
+    /* Roadmap */
+    .steps {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 14px;
+      margin-top: 12px;
+    }
+
+    .step-card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px;
+    }
+
+    .step-card .step-idx {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--green);
+      margin-bottom: 6px;
+    }
+
+    .step-card h4 {
+      font-size: 15px;
+      color: #f8fafc;
+      margin-bottom: 8px;
+    }
+
+    .step-card p {
+      font-size: 13.5px;
+      margin-bottom: 0;
+    }
+
+    footer {
+      text-align: center;
+      color: var(--muted);
+      font-size: 12.5px;
+      margin-top: 32px;
+    }
+
+    footer a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+
+    @media (max-width: 720px) {
+      .hero, section {
+        padding: 22px 18px;
+      }
+      .mapping-grid {
+        grid-template-columns: 1fr;
+      }
+      .map-arrow {
+        transform: rotate(90deg);
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <!-- Hero -->
+    <header class="hero">
+      <div class="badge-row">
+        <span class="badge">Cornerstone3D v5</span>
+        <span class="badge purple">面向有 Stack / Volume 经验的开发者</span>
+        <span class="badge green">架构与迁移心智模型</span>
+      </div>
+      <h1>Generic Viewport 入门指南</h1>
+      <p class="hero-sub">
+        如果你已经亲手写过 <code>StackViewport</code>（2D 切片栈）和 <code>VolumeViewport</code>（3D MPR），这份指南会帮你用最短时间看懂 Cornerstone3D v5 的新一代统一视口架构——<strong>它是什么、改了哪一层、哪些不用改、以及值不值得现在替换</strong>。
+      </p>
+
+      <div class="tldr-grid">
+        <div class="tldr-card">
+          <div class="label">破除第一误区</div>
+          <p><code>ViewportType</code> 里并没有叫 <code>GENERIC</code> 的枚举。它对应的是带 <code>_NEXT</code> 后缀的新视口家族（如 <code>PLANAR_NEXT</code>），共同继承自基类 <code>GenericViewport</code>。</p>
+        </div>
+        <div class="tldr-card">
+          <div class="label">给谁减负？</div>
+          <p>对<strong>终端用户</strong>来说，基础 2D / MPR 画面几乎无变化；对<strong>开发者</strong>而言，它把分裂的视口 API、相机状态与渲染管线统一成了一套模型。</p>
+        </div>
+        <div class="tldr-card">
+          <div class="label">真正改了哪一层？</div>
+          <p>底层抓图/建 Volume 基本不变，上层 <code>ToolGroup</code> 用法基本不变；<strong>变化最大的是中间的“视口数据挂载与状态管理层”</strong>。</p>
+        </div>
+      </div>
+    </header>
+
+    <!-- Quick Nav -->
+    <nav class="toc">
+      <a href="#why">1. 为什么推出 &amp; 新旧映射</a>
+      <a href="#arch">2. 核心架构与数据流</a>
+      <a href="#compare">3. 新旧 API 速查表</a>
+      <a href="#layers">4. 迁移时什么变 / 什么不变</a>
+      <a href="#code">5. 最小代码对照与接入路径</a>
+      <a href="#qa">6. 开发者最关心的 4 个问题</a>
+      <a href="#plan">7. 务实落地三步法</a>
+    </nav>
+
+    <!-- Section 1 -->
+    <section id="why">
+      <h2><span class="num">1</span>为什么推出 Generic Viewport？新旧视口怎么对应？</h2>
+      <p>
+        在传统 Cornerstone3D 中，写过 <code>StackViewport</code> 和 <code>VolumeViewport</code> 的开发者很快就会感受到“割裂感”：明明都是展示一张二维平面切图，却要维护两套完全不同的挂载接口（<code>setStack</code> vs <code>setVolumes</code>）、两套相机/属性操作，连融合叠加、同步器、工具适配都要分别判断类型。
+      </p>
+      <p>
+        <code>GenericViewport</code> 的目标就是<strong>大一统</strong>：抽取公共抽象基类，用一套统一的数据绑定、状态管理与渲染分发机制，收口所有视口类型。
+      </p>
+
+      <div class="mapping-grid">
+        <div class="map-box">
+          <div class="title">旧版经典视口（割裂）</div>
+          <div class="map-item"><code>StackViewport</code> (<code>STACK</code>) —— 2D 切片栈</div>
+          <div class="map-item"><code>VolumeViewport</code> (<code>ORTHOGRAPHIC</code>) —— 3D MPR 切面</div>
+          <div class="map-item"><code>VolumeViewport3D</code> (<code>VOLUME_3D</code>) —— 3D 立体渲染</div>
+          <div class="map-item"><code>Video</code> / <code>WSI</code> / <code>ECG</code> 各自独立实现</div>
+        </div>
+        <div class="map-arrow">➜</div>
+        <div class="map-box new">
+          <div class="title">新版 GenericViewport 家族（统一基类）</div>
+          <div class="map-item"><code>PlanarViewport</code> (<code>PLANAR_NEXT</code>) —— <strong>同时统一 Stack + Volume MPR</strong></div>
+          <div class="map-item"><code>GenericVolumeViewport3D</code> (<code>VOLUME_3D_NEXT</code>) —— 新版 3D</div>
+          <div class="map-item"><code>VideoGenericViewport</code> / <code>WSIGenericViewport</code> / <code>ECGGenericViewport</code> (<code>*_NEXT</code>)</div>
+        </div>
+      </div>
+
+      <div class="callout">
+        <strong>一句话记住重点：</strong>对于常规 CT / MR / PET / SPECT 放射影像，学习 Generic Viewport 的核心入口就是 <code>PlanarViewport</code>（<code>ViewportType.PLANAR_NEXT</code>）。
+      </div>
+    </section>
+
+    <!-- Section 2 -->
+    <section id="arch">
+      <h2><span class="num">2</span>核心架构与官方完整数据流</h2>
+      <p>官方用一条清晰的职责链路概括了 Generic Viewport 的运行机制：</p>
+
+      <div class="pipeline">
+        <div class="pipe-step">
+          <div class="step-tag">STEP 1</div>
+          <div class="step-name">Logical Data ID</div>
+          <div class="step-desc">逻辑数据集 ID（注册后的 DisplaySet 标识）</div>
+        </div>
+        <div class="pipe-step">
+          <div class="step-tag">STEP 2</div>
+          <div class="step-name">DataProvider</div>
+          <div class="step-desc">按逻辑 ID 查找并加载对应的图像或体素数据</div>
+        </div>
+        <div class="pipe-step">
+          <div class="step-tag">STEP 3</div>
+          <div class="step-name">RenderPath</div>
+          <div class="step-desc">按数据形态与硬件能力自动挑选渲染管线</div>
+        </div>
+        <div class="pipe-step">
+          <div class="step-tag">STEP 4</div>
+          <div class="step-name">DataBinding</div>
+          <div class="step-desc">将数据集绑定到视口（区分 source / overlay）</div>
+        </div>
+        <div class="pipe-step">
+          <div class="step-tag">STEP 5</div>
+          <div class="step-name">viewState + Presentation</div>
+          <div class="step-desc">视口级导航状态 + 数据集级窗宽/透明度</div>
+        </div>
+        <div class="pipe-step">
+          <div class="step-tag">STEP 6</div>
+          <div class="step-name">Projection → 渲染</div>
+          <div class="step-desc">经 ResolvedView 投影为底层 VTK / Canvas 指令</div>
+        </div>
+      </div>
+
+      <div class="cards-2">
+        <div class="card">
+          <h3>统一数据挂载 <span class="pill">DisplaySet</span></h3>
+          <ul>
+            <li>不再区分 <code>setStack()</code> 与 <code>setVolumes()</code>，统一用 <code>setDisplaySets()</code> / <code>addDisplaySet()</code>。</li>
+            <li>先通过 <code>utilities.genericViewportDisplaySetMetadataProvider.add()</code> 注册逻辑数据集，再挂载到视口。</li>
+            <li><code>setDisplaySets()</code> 支持变长参数：<strong>第 1 个为 <code>source</code> 主图层，第 2 个起自动为 <code>overlay</code> 叠加层</strong>（天生适合 PET-CT 融合与分割叠加）。</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h3>状态与渲染分离 <span class="pill">viewState</span></h3>
+          <ul>
+            <li>旧版直接读写 VTK Camera 对象，状态和渲染引擎强耦合。</li>
+            <li>新版以纯数据对象 <code>viewState</code> 为<strong>唯一可信数据源</strong>，通过 <code>getViewState()</code> / <code>setViewState()</code> / <code>updateViewState()</code> 操作。</li>
+            <li>遵循单向流：<code>viewState → ResolvedView → 渲染器投影</code>，天然适合状态序列化保存与跨视口同步。</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h3>表现层解耦 <span class="pill">View vs Data</span></h3>
+          <ul>
+            <li><strong>View 级（视口导航）</strong>：管“怎么看”——缩放、平移、旋转、翻转、切面方向/层位、显示区域。</li>
+            <li><strong>Data 级（<code>DataPresentation</code>）</strong>：管“数据长什么样”——窗宽窗位 VOI、透明度、伪彩 Colormap、混合模式（MIP / MinIP / AIP）。</li>
+            <li>通过 <code>setDisplaySetPresentation(displaySetId, props)</code> 按图层独立调节，多模态叠加互不干扰。</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h3>渲染后端无关 &amp; 自动选路 <span class="pill">RenderPath</span></h3>
+          <ul>
+            <li>抽象基类不关心底层是 WebGL/VTK 还是 CPU Canvas，交给 <code>RenderPathResolver</code> 运行时自动匹配。</li>
+            <li>以 <code>PlanarViewport</code> 为例，内置 4 条路径：
+              <code>VtkImageMapper</code>（GPU 2D）、<code>VtkVolumeSlice</code>（GPU MPR）、<code>CpuImageSlice</code>（CPU 2D）、<code>CpuVolumeSlice</code>（CPU MPR）。
+            </li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 3 -->
+    <section id="compare">
+      <h2><span class="num">3</span>新旧视口架构速查对比</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>对比维度</th>
+              <th>旧版经典架构（Stack / Volume / 3D）</th>
+              <th>新版 GenericViewport（*_NEXT）</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>视口类</strong></td>
+              <td><code>StackViewport</code>、<code>VolumeViewport</code>、<code>VolumeViewport3D</code> 各自独立</td>
+              <td>统一继承 <code>GenericViewport</code>（如 <code>PlanarViewport</code>、<code>GenericVolumeViewport3D</code>）</td>
+            </tr>
+            <tr>
+              <td><strong>挂载数据</strong></td>
+              <td><code>setStack(imageIds)</code> / <code>setVolumes([{ volumeId }])</code></td>
+              <td>先注册 <code>DisplaySet</code>，再统一调用 <code>setDisplaySets()</code> / <code>addDisplaySet()</code></td>
+            </tr>
+            <tr>
+              <td><strong>相机 / 导航状态</strong></td>
+              <td>直接读写 VTK Camera 字段</td>
+              <td>读写纯数据 <code>viewState</code>，经 <code>ResolvedView</code> 投影到底层</td>
+            </tr>
+            <tr>
+              <td><strong>窗宽 / 透明度 / 伪彩</strong></td>
+              <td>分散在 viewport properties 与不同 actor 上</td>
+              <td>按数据集收口到 <code>setDisplaySetPresentation(displaySetId, props)</code></td>
+            </tr>
+            <tr>
+              <td><strong>Stack 与 MPR 切换</strong></td>
+              <td>需要切换不同类型的视口实例</td>
+              <td>同一个 <code>PlanarViewport</code> 按需自动切换 Image / Volume <code>RenderPath</code></td>
+            </tr>
+            <tr>
+              <td><strong>当前成熟度</strong></td>
+              <td>稳定主力，社区资料和工具适配最全</td>
+              <td>v5 新一代演进架构（带 <code>_NEXT</code> 后缀，提供兼容适配层过渡）</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Section 4 -->
+    <section id="layers">
+      <h2><span class="num">4</span>从旧视口迁移：到底什么变了、什么没变？</h2>
+      <p>很多第一次接触 Generic Viewport 的开发者会误以为“只能改抓图逻辑”或“所有工具都得重写”。把阅片器拆成三层，边界一目了然：</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>架构层级</th>
+              <th>典型职责</th>
+              <th>换成 GenericViewport 后的变化</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>1. 数据抓取与加载层</strong></td>
+              <td>本地 DICOM 解析、WADO-RS 拉取、像素解码、生成 <code>imageIds</code> 与构建 3D <code>volumeId</code></td>
+              <td>
+                <span class="tag-same">基本不变</span><br />
+                序列分组、连续性校验、3D 体素构建与显存释放全都照旧；只多一步把 <code>imageIds</code> / <code>volumeId</code> 注册成逻辑 <code>DisplaySet</code>。
+              </td>
+            </tr>
+            <tr>
+              <td><strong>2. 视口渲染与状态层</strong></td>
+              <td>创建视口、挂载数据、切层/切面、调窗、缩放平移复位、多图层叠加融合</td>
+              <td>
+                <span class="tag-change">核心变化区</span><br />
+                彻底告别 <code>setStack</code> / <code>setVolumes</code> 与手工操作 VTK Camera，统一改为 <code>setDisplaySets</code> + <code>viewState</code> + <code>setDisplaySetPresentation</code>。
+              </td>
+            </tr>
+            <tr>
+              <td><strong>3. 工具交互层</strong></td>
+              <td><code>@cornerstonejs/tools</code>：创建 <code>ToolGroup</code>、绑定调窗/测距/缩放/平移/十字线</td>
+              <td>
+                <span class="tag-same">外部写法基本不变</span><br />
+                依然把 <code>viewportId</code> 加入 <code>ToolGroup</code> 并激活工具；底层由内置兼容适配层（<code>PlanarViewportLegacyAdapter</code>）负责转接。
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Section 5 -->
+    <section id="code">
+      <h2><span class="num">5</span>最小代码对照 &amp; 两种官方接入路径</h2>
+      <p>点击切换下方标签，对比“旧版写法”、“新版纯 Generic 写法”与“全局兼容开关”：</p>
+
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="t-new">路径 A：显式使用 PLANAR_NEXT</button>
+        <button class="tab-btn" data-tab="t-react">完整 React 参考组件（Stack + MPR）</button>
+        <button class="tab-btn" data-tab="t-fusion">进阶：多模态融合叠加</button>
+        <button class="tab-btn" data-tab="t-old">对照：旧版 Stack 写法</button>
+        <button class="tab-btn" data-tab="t-compat">路径 B：全局兼容开关</button>
+      </div>
+
+      <div id="t-new" class="tab-panel active">
+<pre><span class="kw">import</span> { Enums, RenderingEngine, utilities, <span class="kw">type</span> PlanarViewport } <span class="kw">from</span> <span class="str">'@cornerstonejs/core'</span>;
+
+<span class="cm">// 1. 创建 PLANAR_NEXT 视口（不再区分 STACK 还是 ORTHOGRAPHIC）</span>
+renderingEngine.<span class="fn">enableElement</span>({
+  viewportId: <span class="str">'PLANAR_MAIN'</span>,
+  type: Enums.ViewportType.PLANAR_NEXT,
+  element,
+  defaultOptions: { background: [0, 0, 0] },
+});
+<span class="kw">const</span> viewport = renderingEngine.<span class="fn">getViewport</span>(<span class="str">'PLANAR_MAIN'</span>) <span class="kw">as</span> PlanarViewport;
+
+<span class="cm">// 2. 先注册逻辑 DisplaySet（把 imageIds 或 volumeId 包装成逻辑数据集）</span>
+<span class="kw">const</span> displaySetId = <span class="str">'ct-series-1'</span>;
+utilities.genericViewportDisplaySetMetadataProvider.<span class="fn">add</span>(displaySetId, {
+  kind: <span class="str">'planar'</span>,
+  imageIds,
+  initialImageIdIndex: 0,
+});
+
+<span class="cm">// 3. 统一挂载（传多个条目即可实现 source + overlay 融合叠加）</span>
+<span class="kw">await</span> viewport.<span class="fn">setDisplaySets</span>({ displaySetId });
+
+<span class="cm">// 4. 按数据集设置表现属性（窗宽窗位 / 透明度 / 伪彩等）</span>
+viewport.<span class="fn">setDisplaySetPresentation</span>(displaySetId, {
+  voiRange: { lower: -1500, upper: 2500 },
+});
+viewport.<span class="fn">render</span>();</pre>
+      </div>
+
+      <div id="t-react" class="tab-panel">
+<pre><span class="kw">import</span> { useEffect, useRef, useState } <span class="kw">from</span> <span class="str">'react'</span>;
+<span class="kw">import</span> { Enums, utilities, <span class="kw">type</span> PlanarViewport } <span class="kw">from</span> <span class="str">'@cornerstonejs/core'</span>;
+<span class="kw">import</span> {
+  ToolGroupManager, WindowLevelTool, ZoomTool, PanTool, StackScrollTool,
+  Enums <span class="kw">as</span> csToolsEnums,
+} <span class="kw">from</span> <span class="str">'@cornerstonejs/tools'</span>;
+<span class="kw">import</span> { getSharedRenderingEngine } <span class="kw">from</span> <span class="str">'../services/engineManager'</span>;
+
+<span class="kw">const</span> VIEWPORT_ID = <span class="str">'GENERIC_PLANAR_DEMO'</span>;
+<span class="kw">const</span> TOOL_GROUP_ID = <span class="str">'GENERIC_PLANAR_TOOL_GROUP'</span>;
+
+<span class="kw">interface</span> Props {
+  imageIds: <span class="kw">string</span>[];
+  volumeId: <span class="kw">string</span> | <span class="kw">null</span>;
+}
+
+<span class="kw">export function</span> <span class="fn">GenericPlanarDemo</span>({ imageIds, volumeId }: Props) {
+  <span class="kw">const</span> elementRef = <span class="fn">useRef</span>&lt;HTMLDivElement | <span class="kw">null</span>&gt;(<span class="kw">null</span>);
+  <span class="kw">const</span> displaySetIdRef = <span class="fn">useRef</span>&lt;<span class="kw">string</span> | <span class="kw">null</span>&gt;(<span class="kw">null</span>);
+  <span class="kw">const</span> [mode, setMode] = <span class="fn">useState</span>&lt;<span class="str">'stack'</span> | <span class="str">'axial'</span> | <span class="str">'sagittal'</span> | <span class="str">'coronal'</span>&gt;(<span class="str">'stack'</span>);
+
+  <span class="cm">// 1. 初始化 PLANAR_NEXT 视口 + 绑定 ToolGroup（工具写法与旧版完全一致）</span>
+  <span class="fn">useEffect</span>(() =&gt; {
+    <span class="kw">const</span> element = elementRef.current;
+    <span class="kw">if</span> (!element) <span class="kw">return</span>;
+
+    <span class="kw">const</span> renderingEngine = <span class="fn">getSharedRenderingEngine</span>();
+    renderingEngine.<span class="fn">enableElement</span>({
+      viewportId: VIEWPORT_ID,
+      type: Enums.ViewportType.PLANAR_NEXT,
+      element,
+      defaultOptions: { background: [0, 0, 0] },
+    });
+
+    <span class="kw">const</span> toolGroup =
+      ToolGroupManager.<span class="fn">getToolGroup</span>(TOOL_GROUP_ID) ??
+      ToolGroupManager.<span class="fn">createToolGroup</span>(TOOL_GROUP_ID);
+
+    <span class="kw">if</span> (toolGroup) {
+      [WindowLevelTool, ZoomTool, PanTool, StackScrollTool].<span class="fn">forEach</span>((T) =&gt; {
+        <span class="kw">if</span> (!toolGroup.<span class="fn">hasTool</span>(T.toolName)) toolGroup.<span class="fn">addTool</span>(T.toolName);
+      });
+      toolGroup.<span class="fn">setToolActive</span>(WindowLevelTool.toolName, {
+        bindings: [{ mouseButton: csToolsEnums.MouseBindings.Primary }],
+      });
+      toolGroup.<span class="fn">setToolActive</span>(PanTool.toolName, {
+        bindings: [{ mouseButton: csToolsEnums.MouseBindings.Secondary }],
+      });
+      toolGroup.<span class="fn">setToolActive</span>(StackScrollTool.toolName, {
+        bindings: [{ mouseButton: csToolsEnums.MouseBindings.Wheel }],
+      });
+      toolGroup.<span class="fn">addViewport</span>(VIEWPORT_ID, renderingEngine.id);
+    }
+
+    <span class="kw">return</span> () =&gt; {
+      toolGroup?.<span class="fn">removeViewports</span>(renderingEngine.id, VIEWPORT_ID);
+      <span class="kw">if</span> (displaySetIdRef.current) {
+        utilities.genericViewportDisplaySetMetadataProvider.<span class="fn">remove</span>(displaySetIdRef.current);
+        displaySetIdRef.current = <span class="kw">null</span>;
+      }
+      renderingEngine.<span class="fn">disableElement</span>(VIEWPORT_ID);
+    };
+  }, []);
+
+  <span class="cm">// 2. 注册 DisplaySet 并挂载（同一个视口自动切换 Stack / Volume MPR 路径）</span>
+  <span class="fn">useEffect</span>(() =&gt; {
+    <span class="kw">if</span> (!imageIds.length) <span class="kw">return</span>;
+    <span class="kw">const</span> renderingEngine = <span class="fn">getSharedRenderingEngine</span>();
+    <span class="kw">const</span> viewport = renderingEngine.<span class="fn">getViewport</span>(VIEWPORT_ID) <span class="kw">as</span> PlanarViewport | <span class="kw">undefined</span>;
+    <span class="kw">if</span> (!viewport) <span class="kw">return</span>;
+
+    <span class="kw">let</span> cancelled = <span class="kw">false</span>;
+
+    <span class="kw">async function</span> <span class="fn">mountData</span>() {
+      <span class="kw">if</span> (displaySetIdRef.current) {
+        utilities.genericViewportDisplaySetMetadataProvider.<span class="fn">remove</span>(displaySetIdRef.current);
+      }
+
+      <span class="kw">const</span> useVolume = mode !== <span class="str">'stack'</span> &amp;&amp; <span class="fn">Boolean</span>(volumeId);
+      <span class="kw">const</span> displaySetId = <span class="str">`generic-ds-${useVolume ? 'vol' : 'stack'}-${Date.now()}`</span>;
+      displaySetIdRef.current = displaySetId;
+
+      utilities.genericViewportDisplaySetMetadataProvider.<span class="fn">add</span>(displaySetId, {
+        kind: <span class="str">'planar'</span>,
+        imageIds,
+        initialImageIdIndex: Math.<span class="fn">floor</span>(imageIds.length / 2),
+        ...(useVolume &amp;&amp; volumeId ? { volumeId } : {}),
+      });
+
+      <span class="kw">const</span> orientationMap = {
+        stack: Enums.OrientationAxis.ACQUISITION,
+        axial: Enums.OrientationAxis.AXIAL,
+        sagittal: Enums.OrientationAxis.SAGITTAL,
+        coronal: Enums.OrientationAxis.CORONAL,
+      } <span class="kw">as const</span>;
+
+      <span class="kw">await</span> viewport.<span class="fn">setDisplaySets</span>({
+        displaySetId,
+        options: { orientation: orientationMap[mode] },
+      });
+
+      <span class="kw">if</span> (cancelled) <span class="kw">return</span>;
+
+      viewport.<span class="fn">setDisplaySetPresentation</span>(displaySetId, {
+        voiRange: { lower: -150, upper: 250 },
+      });
+      viewport.<span class="fn">render</span>();
+    }
+
+    <span class="kw">void</span> <span class="fn">mountData</span>();
+    <span class="kw">return</span> () =&gt; { cancelled = <span class="kw">true</span>; };
+  }, [imageIds, volumeId, mode]);
+
+  <span class="cm">// 3. 修改导航状态直接改 viewState，不用手动操作 VTK Camera</span>
+  <span class="kw">function</span> <span class="fn">handleRotate90</span>() {
+    <span class="kw">const</span> viewport = <span class="fn">getSharedRenderingEngine</span>().<span class="fn">getViewport</span>(VIEWPORT_ID) <span class="kw">as</span> PlanarViewport | <span class="kw">undefined</span>;
+    <span class="kw">if</span> (!viewport) <span class="kw">return</span>;
+    viewport.<span class="fn">updateViewState</span>((prev) =&gt; ({ rotation: ((prev.rotation ?? 0) + 90) % 360 }));
+    viewport.<span class="fn">render</span>();
+  }
+
+  <span class="kw">function</span> <span class="fn">handleReset</span>() {
+    <span class="kw">const</span> viewport = <span class="fn">getSharedRenderingEngine</span>().<span class="fn">getViewport</span>(VIEWPORT_ID) <span class="kw">as</span> PlanarViewport | <span class="kw">undefined</span>;
+    <span class="kw">if</span> (!viewport) <span class="kw">return</span>;
+    viewport.<span class="fn">resetViewState</span>();
+    viewport.<span class="fn">render</span>();
+  }
+
+  <span class="kw">return</span> (
+    &lt;div style={{ display: <span class="str">'flex'</span>, flexDirection: <span class="str">'column'</span>, height: <span class="str">'100%'</span>, gap: 8 }}&gt;
+      &lt;div style={{ display: <span class="str">'flex'</span>, gap: 8 }}&gt;
+        &lt;button onClick={() =&gt; <span class="fn">setMode</span>(<span class="str">'stack'</span>)}&gt;2D 原始栈&lt;/button&gt;
+        &lt;button onClick={() =&gt; <span class="fn">setMode</span>(<span class="str">'axial'</span>)} disabled={!volumeId}&gt;MPR 轴位&lt;/button&gt;
+        &lt;button onClick={() =&gt; <span class="fn">setMode</span>(<span class="str">'sagittal'</span>)} disabled={!volumeId}&gt;MPR 矢状位&lt;/button&gt;
+        &lt;button onClick={() =&gt; <span class="fn">setMode</span>(<span class="str">'coronal'</span>)} disabled={!volumeId}&gt;MPR 冠状位&lt;/button&gt;
+        &lt;button onClick={handleRotate90}&gt;旋转 90°&lt;/button&gt;
+        &lt;button onClick={handleReset}&gt;复位&lt;/button&gt;
+      &lt;/div&gt;
+      &lt;div ref={elementRef} style={{ flex: 1, background: <span class="str">'#000'</span> }} /&gt;
+    &lt;/div&gt;
+  );
+}</pre>
+      </div>
+
+      <div id="t-fusion" class="tab-panel">
+<pre><span class="cm">// 第 1 个自动作为底层 source（CT/MR），第 2 个自动作为 overlay 叠加层（PET/SPECT）</span>
+<span class="kw">await</span> viewport.<span class="fn">setDisplaySets</span>(
+  { displaySetId: ctDisplaySetId, options: { orientation: Enums.OrientationAxis.AXIAL } },
+  { displaySetId: petDisplaySetId, options: { role: <span class="str">'overlay'</span> } }
+);
+
+<span class="cm">// 分别独立控制两个图层的窗宽、透明度、伪彩，互不干扰</span>
+viewport.<span class="fn">setDisplaySetPresentation</span>(ctDisplaySetId, {
+  voiRange: { lower: -150, upper: 250 },
+});
+viewport.<span class="fn">setDisplaySetPresentation</span>(petDisplaySetId, {
+  opacity: 0.45,
+  colormap: { name: <span class="str">'hsv'</span> },
+});
+viewport.<span class="fn">render</span>();</pre>
+      </div>
+
+      <div id="t-old" class="tab-panel">
+<pre><span class="kw">import</span> { Enums, <span class="kw">type</span> Types } <span class="kw">from</span> <span class="str">'@cornerstonejs/core'</span>;
+
+<span class="cm">// 旧版：Stack 和 Volume 必须分别启用不同 ViewportType</span>
+renderingEngine.<span class="fn">enableElement</span>({
+  viewportId: <span class="str">'STACK_MAIN'</span>,
+  type: Enums.ViewportType.STACK,
+  element,
+});
+<span class="kw">const</span> viewport = renderingEngine.<span class="fn">getViewport</span>(<span class="str">'STACK_MAIN'</span>) <span class="kw">as</span> Types.IStackViewport;
+
+<span class="cm">// 旧版：直接喂 imageIds，与 VolumeViewport 的 setVolumes() 完全割裂</span>
+<span class="kw">await</span> viewport.<span class="fn">setStack</span>(imageIds, 0);
+viewport.<span class="fn">setProperties</span>({ voiRange: { lower: -1500, upper: 2500 } });
+viewport.<span class="fn">render</span>();</pre>
+      </div>
+
+      <div id="t-compat" class="tab-panel">
+<pre><span class="kw">import</span> { init } <span class="kw">from</span> <span class="str">'@cornerstonejs/core'</span>;
+
+<span class="cm">// 开启全局兼容开关：旧代码里的 ViewportType.STACK / ORTHOGRAPHIC</span>
+<span class="cm">// 会由底层自动映射到 PLANAR_NEXT，同时保留 setStack / setVolumes 兼容适配</span>
+<span class="kw">await</span> <span class="fn">init</span>({
+  rendering: {
+    useGenericViewport: <span class="kw">true</span>,
+  },
+});</pre>
+      </div>
+
+      <div class="callout green">
+        <strong>阅读参考代码重点对照这 5 处变化：</strong>
+        1. <code>ViewportType.PLANAR_NEXT</code> 通吃 Stack 与 Volume MPR；
+        2. <code>genericViewportDisplaySetMetadataProvider.add()</code> 注册逻辑数据集；
+        3. <code>setDisplaySets()</code> 统一挂载（支持多图层叠加）；
+        4. <code>setDisplaySetPresentation()</code> 按数据集独立调窗/透明度/伪彩；
+        5. <code>updateViewState()</code> / <code>resetViewState()</code> 纯数据驱动视角。
+      </div>
+    </section>
+
+    <!-- Section 6 -->
+    <section id="qa">
+      <h2><span class="num">6</span>有旧视口经验的人最关心的 4 个问题</h2>
+
+      <details open>
+        <summary>Q1：理论上能完全抛弃 StackViewport 和 VolumeViewport，只用 GenericViewport 吗？</summary>
+        <div class="ans">
+          <strong>理论上完全可以</strong>，这本来就是它的设计初衷。但工程落地时必须注意 4 个现实边界：
+          <ul>
+            <li><strong>数据物理约束不变</strong>：单张图、多帧 SPECT、非连续切片依然无法建 3D Volume，只是被封装在了不同 RenderPath 里。</li>
+            <li><strong>复杂工具兼容性需实测</strong>：基础工具通常无缝，但像三视图 <code>CrosshairsTool</code> 联动、斜切、标注删除等复杂交互，经过兼容适配层后仍有踩边缘 Bug 的可能。</li>
+            <li><strong><code>_NEXT</code> 仍在演进期</strong>：小版本升级时，新 API 细节比经典视口更容易调整。</li>
+            <li><strong>业务交互形态仍需区分</strong>：即使底层都是 <code>PlanarViewport</code>，产品上仍需区分“单窗原始切片”和“三窗 MPR 联动”。</li>
+          </ul>
+        </div>
+      </details>
+
+      <details>
+        <summary>Q2：如果我是终端用户（医生），换成 Generic 后看到的画面会变吗？</summary>
+        <div class="ans">
+          <strong>基础功能几乎无感知变化</strong>——同样的 2D 切片、同样的 MPR、同样的调窗与缩放。但底层统一后，能顺带解锁用户明显可感知的进阶体验：
+          <ul>
+            <li><strong>单窗口无缝升级</strong>：无需销毁视口或切换 Tab，原窗口即可在 2D 原始切片与 3D MPR 间切换。</li>
+            <li><strong>更顺滑的多模态融合</strong>：原生多图层挂载（<code>source</code> + <code>overlay</code>），PET/SPECT 叠加 CT/MR 并独立调窗和透明度更自然。</li>
+            <li><strong>状态保存与精确同步</strong>：纯数据 <code>viewState</code> 便于保存/恢复阅片现场。</li>
+            <li><strong>GPU / CPU 无感降级</strong>：显卡受限时由 <code>RenderPath</code> 自动兜底。</li>
+          </ul>
+        </div>
+      </details>
+
+      <details>
+        <summary>Q3：既然用户看不到“Generic”这个概念，我的导航栏还该叫 Generic 吗？</summary>
+        <div class="ans">
+          <ul>
+            <li><strong>开发/学习阶段</strong>：非常适合保留一个 <code>Generic</code> Tab 作为新架构实验区，方便与现有 <code>Stack</code> / <code>Volume</code> 并排对照。</li>
+            <li><strong>面向真实用户时</strong>：医生不理解什么叫“Generic 视图”。落地时要么用它在底层<strong>悄悄替换</strong>现有 Stack/Volume，要么把该 Tab 包装成医生听得懂的业务模式（如<strong>“多模态融合”</strong>或<strong>“综合工作台”</strong>）。</li>
+          </ul>
+        </div>
+      </details>
+
+      <details>
+        <summary>Q4：Generic Viewport 会增加显存开销吗？能和现有视口共存吗？</summary>
+        <div class="ans">
+          可以完全共存。只要继续复用全局唯一的 <code>RenderingEngine</code>，给新视口分配独立的 <code>viewportId</code> 和 <code>toolGroupId</code>，且复用同一个 <code>volumeId</code> / 缓存池，就不会多开 WebGL 上下文，也不会和现有 <code>Stack</code> / <code>Volume</code> / <code>3D</code> 冲突。
+        </div>
+      </details>
+    </section>
+
+    <!-- Section 7 -->
+    <section id="plan">
+      <h2><span class="num">7</span>给老手的务实落地三步法</h2>
+      <div class="steps">
+        <div class="step-card">
+          <div class="step-idx">STEP 01 · 保稳</div>
+          <h4>保留已跑通的旧视口基线</h4>
+          <p>不要一上来就删除稳定的 <code>StackViewport</code> 和 <code>VolumeViewport</code>，让现有核心阅片流程保持零风险可用。</p>
+        </div>
+        <div class="step-card">
+          <div class="step-idx">STEP 02 · 验证</div>
+          <h4>在独立实验区跑通 PLANAR_NEXT</h4>
+          <p>用显式 <code>PLANAR_NEXT</code> 跑通 DisplaySet 注册、切层/切面、调窗及真实多模态数据（MR/CT/PET/SPECT），重点测试 <code>LengthTool</code> 与 <code>CrosshairsTool</code> 兼容性。</p>
+        </div>
+        <div class="step-card">
+          <div class="step-idx">STEP 03 · 决策</div>
+          <h4>按验证结果决定演进路线</h4>
+          <p>若工具兼容性与性能全面达标，可逐步用 <code>PlanarViewport</code> 统一替代旧视口，或直接基于其多图层能力上线 PET-CT / SPECT-CT 融合功能。</p>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      参考文档：<a href="https://www.cornerstonejs.org/docs/concepts/cornerstone-core/generic-viewport/" target="_blank" rel="noreferrer">Cornerstone3D Official Docs — Generic Viewport</a> · 适用版本：<code>@cornerstonejs/core v5</code>
+    </footer>
+  </div>
+
+  <script>
+    const buttons = document.querySelectorAll('.tab-btn');
+    const panels = document.querySelectorAll('.tab-panel');
+    buttons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = btn.getAttribute('data-tab');
+        buttons.forEach((b) => b.classList.remove('active'));
+        panels.forEach((p) => p.classList.remove('active'));
+        btn.classList.add('active');
+        document.getElementById(target)?.classList.add('active');
+      });
+    });
+  </script>
+</body>
+</html>
