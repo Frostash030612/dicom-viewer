@@ -1,8 +1,8 @@
 /**
- * 文件说明：独立 2D 切片栈视口组件（src/components/StackViewportPanel.tsx）
- * 职责：封装 Cornerstone3D 的 2D StackViewport（复用共享 RenderingEngine + 独立 STACK_TOOL_GROUP），
- *       内置 2D 专属工具栏（调窗/测距/缩放/平移，及 CT 模态专属的肺窗/纵隔窗/骨窗预设），
- *       负责单层/多层/多帧 2D 影像渲染、滚轮/滑块切层、自动兜底窗宽窗位、MONOCHROME1 反相与实时 WW/WL 上报。
+ * 文件说明：单窗口 2D Stack 视口组件（src/components/StackViewportPanel.tsx）
+ * 职责：封装单个 Cornerstone3D StackViewport（复用共享 RenderingEngine + 独立 STACK_TOOL_GROUP），
+ *       内置 2D 工具栏（调窗/测距/缩放/平移/清空测距，及 CT 模态专属的肺窗/纵隔窗/骨窗预设），
+ *       支持滚轮与滑块切层、点选测距线按 Delete 删除、自动兜底窗宽窗位、MONOCHROME1 反相与实时 WW/WL 上报。
  */
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -19,6 +19,7 @@ import {
   ZoomTool,
   StackScrollTool,
   LengthTool,
+  annotation,
 } from '@cornerstonejs/tools';
 import { initCornerstone } from '../services/cornerstoneInit';
 import {
@@ -28,7 +29,7 @@ import {
 } from '../services/engineManager';
 import type { ActiveSeries, LeftTool, VoiCommand, VoiRangeValue } from '../types/viewer';
 
-// 定义 2D Stack 视口和工具组 ID（底层复用全局共享 RenderingEngine）
+// 定义单窗口 Stack 视口和工具组 ID（底层复用全局共享 RenderingEngine）
 const STACK_VIEWPORT_ID = 'STACK_VP';
 const STACK_TOOL_GROUP_ID = 'STACK_TOOL_GROUP';
 
@@ -53,9 +54,9 @@ export function StackViewportPanel({
   onAutoVoiRange,
   onStatusChange,
 }: StackViewportPanelProps) {
-  // 2D 窗口容器 Ref 与组件内部左键工具状态（完全内聚，不污染 3D）
   const stackElRef = useRef<HTMLDivElement | null>(null);
   const loadSeqRef = useRef(0);
+  const loadedSeriesIdRef = useRef<string | null>(null);
 
   const [engineReadyTick, setEngineReadyTick] = useState(0);
   const [leftTool, setLeftTool] = useState<LeftTool>('WindowLevel');
@@ -79,21 +80,19 @@ export function StackViewportPanel({
     }
   }
 
-  // 1. 初始化独立 RenderingEngine + StackViewport + STACK_TOOL_GROUP
+  // 1. 初始化单窗口 StackViewport + STACK_TOOL_GROUP
   useEffect(() => {
     const stackEl = stackElRef.current;
     if (!stackEl) return;
 
-    // 防止 StrictMode 两次挂载时更新
     let cancelled = false;
 
     async function setup() {
       await initCornerstone();
       if (cancelled) return;
 
-      // 清理残留旧工具组
       ToolGroupManager.destroyToolGroup(STACK_TOOL_GROUP_ID);
-
+      loadedSeriesIdRef.current = null;
       const engine = getSharedRenderingEngine();
 
       engine.enableElement({
@@ -102,42 +101,38 @@ export function StackViewportPanel({
         element: stackEl!,
       });
 
-      // 创建新 stack 工具组并加入工具
       const stackGroup = ToolGroupManager.createToolGroup(STACK_TOOL_GROUP_ID)!;
       stackGroup.addTool(WindowLevelTool.toolName);
       stackGroup.addTool(PanTool.toolName);
       stackGroup.addTool(ZoomTool.toolName);
+      // Windows 真实鼠标向下滚 wheelDeltaY=-120 -> spinY=+1 -> direction=+1，默认 invert:false 即向下滚下一张
       stackGroup.addTool(StackScrollTool.toolName);
       stackGroup.addTool(LengthTool.toolName);
 
-      // 配置默认鼠标按键绑定
-      // 左键调窗
+      // 配置默认鼠标按键绑定：左键调窗、中键平移、右键缩放、滚轮切层
       stackGroup.setToolActive(WindowLevelTool.toolName, {
         bindings: [{ mouseButton: ToolEnums.MouseBindings.Primary }],
       });
-      // 中键平移
       stackGroup.setToolActive(PanTool.toolName, {
         bindings: [{ mouseButton: ToolEnums.MouseBindings.Auxiliary }],
       });
-      // 右键缩放
       stackGroup.setToolActive(ZoomTool.toolName, {
         bindings: [{ mouseButton: ToolEnums.MouseBindings.Secondary }],
       });
-      // 滚轮切层
       stackGroup.setToolActive(StackScrollTool.toolName, {
         bindings: [{ mouseButton: ToolEnums.MouseBindings.Wheel }],
       });
-      // 测距设为 passive
       stackGroup.setToolPassive(LengthTool.toolName);
-      // 窗口视图挂入工具组
       stackGroup.addViewport(STACK_VIEWPORT_ID, SHARED_ENGINE_ID);
 
+      // 每次视口重新初始化（含热更新/StrictMode 重挂）都清空已加载标记，防止新视口跳过 setStack 黑屏
+      loadedSeriesIdRef.current = null;
       setEngineReadyTick((t) => t + 1);
     }
 
-    setup().catch((err) => onStatusChange?.(`2D 引擎初始化失败: ${String(err)}`));
+    setup().catch((err) => onStatusChange?.(`Stack 引擎初始化失败: ${String(err)}`));
 
-    // 监听滚轮/代码切层事件，然后自动同步滑块和层号
+    // 监听滚轮/代码切层事件，自动同步滑块和层号
     const onNewImage = (evt: Event) => {
       const detail = (evt as CustomEvent).detail as { imageIdIndex?: number } | undefined;
       if (typeof detail?.imageIdIndex === 'number') {
@@ -145,7 +140,7 @@ export function StackViewportPanel({
       }
       emitVoiDisplay();
     };
-    // 监听鼠标拖动调窗事件，然后自动更新 WW/WL 文本
+    // 监听鼠标拖动调窗事件，自动更新 WW/WL 文本
     const onVoiModified = () => emitVoiDisplay();
 
     stackEl.addEventListener(Enums.Events.STACK_NEW_IMAGE, onNewImage);
@@ -162,6 +157,7 @@ export function StackViewportPanel({
       stackEl.removeEventListener(Enums.Events.STACK_NEW_IMAGE, onNewImage);
       stackEl.removeEventListener(Enums.Events.VOI_MODIFIED, onVoiModified);
       ToolGroupManager.destroyToolGroup(STACK_TOOL_GROUP_ID);
+      loadedSeriesIdRef.current = null;
       try {
         getSharedRenderingEngine().disableElement(STACK_VIEWPORT_ID);
       } catch {
@@ -190,14 +186,20 @@ export function StackViewportPanel({
     });
   }, [leftTool, engineReadyTick]);
 
-  // 3. 响应当前序列变化，加载并渲染 2D Stack
+  // 3. 响应当前序列变化，加载并渲染单窗口 Stack
   useEffect(() => {
+    if (engineReadyTick === 0) return;
+
+    const nextId = series?.id ?? null;
+    if (loadedSeriesIdRef.current === nextId) return;
+    loadedSeriesIdRef.current = nextId;
+
     if (!series || !series.imageIds.length) {
+      loadSeqRef.current++;
       setTotalSlices(0);
       setCurrentSlice(0);
       return;
     }
-    if (engineReadyTick === 0) return;
 
     const seq = ++loadSeqRef.current;
     const vp = getSharedRenderingEngine().getViewport(STACK_VIEWPORT_ID) as
@@ -206,7 +208,7 @@ export function StackViewportPanel({
     if (!vp) return;
 
     async function loadStack() {
-      onStatusChange?.('正在加载并解码 2D 影像...');
+      onStatusChange?.('正在加载并解码 Stack 影像...');
       try {
         await imageLoader.loadAndCacheImage(series!.imageIds[0]);
         if (seq !== loadSeqRef.current) return;
@@ -255,7 +257,7 @@ export function StackViewportPanel({
         onStatusChange?.(`共 ${series!.imageIds.length} 层/帧`);
       } catch (err) {
         if (seq === loadSeqRef.current) {
-          onStatusChange?.(`2D 影像渲染失败: ${String(err)}`);
+          onStatusChange?.(`Stack 影像渲染失败: ${String(err)}`);
         }
       }
     }
@@ -263,13 +265,13 @@ export function StackViewportPanel({
     void loadStack();
   }, [series, engineReadyTick]);
 
-  // 4. 响应顶部预设窗宽窗位命令
+  // 4. 响应窗宽窗位预设命令
   useEffect(() => {
     if (!voiCommand) return;
     const vp = getSharedRenderingEngine().getViewport(STACK_VIEWPORT_ID) as
       | Types.IStackViewport
       | undefined;
-    if (!vp) return;
+    if (!vp || !series) return;
     try {
       vp.setProperties({ voiRange: voiCommand.range });
       vp.render();
@@ -279,9 +281,9 @@ export function StackViewportPanel({
     }
   }, [voiCommand]);
 
-  // 5. 响应顶部「复位」指令
+  // 5. 响应顶部「全部复位」指令
   useEffect(() => {
-    if (resetTick === 0) return;
+    if (resetTick === 0 || !series) return;
     const vp = getSharedRenderingEngine().getViewport(STACK_VIEWPORT_ID) as
       | Types.IStackViewport
       | undefined;
@@ -289,7 +291,7 @@ export function StackViewportPanel({
     try {
       vp.resetCamera();
       vp.resetProperties();
-      if (series?.photometric === 'MONOCHROME1') {
+      if (series.photometric === 'MONOCHROME1') {
         vp.setProperties({ invert: true });
       }
       vp.render();
@@ -313,6 +315,54 @@ export function StackViewportPanel({
     return () => cancelAnimationFrame(raf);
   }, [visible]);
 
+  // 7. 键盘 Delete / Backspace 删除当前选中的单条测距线
+  useEffect(() => {
+    if (!visible) return;
+    const onKeyDown = (evt: KeyboardEvent) => {
+      if (evt.key !== 'Delete' && evt.key !== 'Backspace') return;
+      const tag = (evt.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      const selectedUids = annotation.selection.getAnnotationsSelected();
+      if (!selectedUids.length) return;
+
+      let removed = false;
+      for (const uid of selectedUids) {
+        const ann = annotation.state.getAnnotation(uid);
+        if (ann?.metadata?.toolName === LengthTool.toolName) {
+          annotation.state.removeAnnotation(uid);
+          removed = true;
+        }
+      }
+      if (removed) {
+        evt.preventDefault();
+        try {
+          getSharedRenderingEngine().getViewport(STACK_VIEWPORT_ID)?.render();
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [visible]);
+
+  // 一键清空全部测距线（只删 LengthTool，不影响 MPR 的 CrosshairsTool 十字线）
+  function handleClearLengthAnnotations() {
+    const all = annotation.state.getAllAnnotations();
+    for (const ann of all) {
+      if (ann.metadata?.toolName === LengthTool.toolName && ann.annotationUID) {
+        annotation.state.removeAnnotation(ann.annotationUID);
+      }
+    }
+    try {
+      getSharedRenderingEngine().getViewport(STACK_VIEWPORT_ID)?.render();
+    } catch {
+      // ignore
+    }
+  }
+
   // 拖动滑块切换切片
   async function handleSliceChange(index: number) {
     setCurrentSlice(index);
@@ -326,17 +376,20 @@ export function StackViewportPanel({
   return (
     <div
       style={{
-        flex: 1,
-        minWidth: 0,
-        display: visible ? 'flex' : 'none',
+        position: 'absolute',
+        inset: 0,
+        display: 'flex',
         flexDirection: 'column',
         border: '1px solid #334155',
         borderRadius: 8,
         padding: 8,
         background: '#0f172a',
+        visibility: visible ? 'visible' : 'hidden',
+        pointerEvents: visible ? 'auto' : 'none',
+        zIndex: visible ? 2 : 0,
       }}
     >
-      {/* 2D 视口专属头部：标题 + 2D 左键工具 + CT 专属窗宽预设 */}
+      {/* Stack 顶部工具条：标题 + 2D 左键工具 + 清空测距 + CT 预设 */}
       <div
         style={{
           display: 'flex',
@@ -349,7 +402,7 @@ export function StackViewportPanel({
         }}
       >
         <span style={{ fontSize: 12.5, color: '#38bdf8' }}>
-          2D Stack 视口（滚轮切层 · 右键缩放 · 中键平移）
+          Stack 视口（滚轮切层 · 右键缩放 · 中键平移）
         </span>
 
         <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -370,6 +423,21 @@ export function StackViewportPanel({
               {tool === 'WindowLevel' ? '调窗' : tool === 'Length' ? '测距' : tool === 'Zoom' ? '缩放' : '平移'}
             </button>
           ))}
+          <button
+            onClick={handleClearLengthAnnotations}
+            title="清空全部测距线"
+            style={{
+              padding: '3px 8px',
+              borderRadius: 5,
+              border: '1px solid #7f1d1d',
+              background: '#450a0a',
+              color: '#fecaca',
+              fontSize: 11.5,
+              cursor: 'pointer',
+            }}
+          >
+            清空测距
+          </button>
 
           {/* 肺窗 / 纵隔窗 / 骨窗仅在 CT 模态下显示（MR / PET 无统一 HU 刻度） */}
           {series?.modality === 'CT' && (
@@ -382,6 +450,8 @@ export function StackViewportPanel({
           )}
         </div>
       </div>
+
+      {/* 单窗口 Stack WebGL 画布 */}
       <div
         ref={stackElRef}
         onContextMenu={(e) => e.preventDefault()}
@@ -391,8 +461,11 @@ export function StackViewportPanel({
           position: 'relative',
           overflow: 'hidden',
           background: '#000',
+          borderRadius: 6,
         }}
       />
+
+      {/* 底部切层滑块 */}
       {totalSlices > 1 && (
         <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
           <span style={{ fontSize: 12 }}>

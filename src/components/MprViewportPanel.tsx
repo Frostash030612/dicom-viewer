@@ -282,41 +282,71 @@ export function MprViewportPanel({
       }}
     >
       <div style={{ fontSize: 12.5, color: '#2dd4bf', marginBottom: 6, flexShrink: 0 }}>
-        独立三视图 MPR（左键拖动十字线联动 · 滚轮切层） — {volumeStatus}
+        Volume 三切面视图（Axial 轴位 · Sagittal 矢状位 · Coronal 冠状位 · 左键拖十字线 · 滚轮切层） — {volumeStatus}
       </div>
       <div
         style={{
           flex: 1,
-          display: 'grid',
-          gridTemplateColumns: '1.35fr 1fr',
-          gridTemplateRows: '1fr 1fr',
-          gap: 8,
+          position: 'relative',
           minHeight: 0,
         }}
       >
-        {/* 左侧整列：轴位 Axial */}
-        <div style={{ gridRow: '1 / span 2', position: 'relative', overflow: 'hidden', background: '#000', border: '1px solid #ef4444' }}>
-          <span style={{ position: 'absolute', top: 6, left: 8, zIndex: 2, fontSize: 12, color: '#f87171', pointerEvents: 'none' }}>
-            Axial 轴位
-          </span>
-          <div ref={axialElRef} onContextMenu={(e) => e.preventDefault()} style={{ width: '100%', height: '100%', position: 'relative', overflow: 'hidden' }} />
+        <div
+          style={{
+            width: '100%',
+            height: '100%',
+            display: 'grid',
+            gridTemplateColumns: '1.35fr 1fr',
+            gridTemplateRows: '1fr 1fr',
+            gap: 8,
+            visibility: visible && volumeId ? 'visible' : 'hidden',
+          }}
+        >
+          {/* 左侧整列：轴位 Axial */}
+          <div style={{ gridRow: '1 / span 2', position: 'relative', overflow: 'hidden', background: '#000', border: '1px solid #ef4444', borderRadius: 6 }}>
+            <span style={{ position: 'absolute', top: 6, left: 8, zIndex: 2, fontSize: 12, color: '#f87171', pointerEvents: 'none' }}>
+              Axial 轴位
+            </span>
+            <div ref={axialElRef} onContextMenu={(e) => e.preventDefault()} style={{ width: '100%', height: '100%', position: 'relative', overflow: 'hidden' }} />
+          </div>
+
+          {/* 右上：矢状位 Sagittal */}
+          <div style={{ position: 'relative', overflow: 'hidden', background: '#000', border: '1px solid #eab308', borderRadius: 6 }}>
+            <span style={{ position: 'absolute', top: 6, left: 8, zIndex: 2, fontSize: 12, color: '#facc15', pointerEvents: 'none' }}>
+              Sagittal 矢状位
+            </span>
+            <div ref={sagittalElRef} onContextMenu={(e) => e.preventDefault()} style={{ width: '100%', height: '100%', position: 'relative', overflow: 'hidden' }} />
+          </div>
+
+          {/* 右下：冠状位 Coronal */}
+          <div style={{ position: 'relative', overflow: 'hidden', background: '#000', border: '1px solid #22c55e', borderRadius: 6 }}>
+            <span style={{ position: 'absolute', top: 6, left: 8, zIndex: 2, fontSize: 12, color: '#4ade80', pointerEvents: 'none' }}>
+              Coronal 冠状位
+            </span>
+            <div ref={coronalElRef} onContextMenu={(e) => e.preventDefault()} style={{ width: '100%', height: '100%', position: 'relative', overflow: 'hidden' }} />
+          </div>
         </div>
 
-        {/* 右上：矢状位 Sagittal */}
-        <div style={{ position: 'relative', overflow: 'hidden', background: '#000', border: '1px solid #eab308' }}>
-          <span style={{ position: 'absolute', top: 6, left: 8, zIndex: 2, fontSize: 12, color: '#facc15', pointerEvents: 'none' }}>
-            Sagittal 矢状位
-          </span>
-          <div ref={sagittalElRef} onContextMenu={(e) => e.preventDefault()} style={{ width: '100%', height: '100%', position: 'relative', overflow: 'hidden' }} />
-        </div>
-
-        {/* 右下：冠状位 Coronal */}
-        <div style={{ position: 'relative', overflow: 'hidden', background: '#000', border: '1px solid #22c55e' }}>
-          <span style={{ position: 'absolute', top: 6, left: 8, zIndex: 2, fontSize: 12, color: '#4ade80', pointerEvents: 'none' }}>
-            Coronal 冠状位
-          </span>
-          <div ref={coronalElRef} onContextMenu={(e) => e.preventDefault()} style={{ width: '100%', height: '100%', position: 'relative', overflow: 'hidden' }} />
-        </div>
+        {!volumeId && (
+          <div
+            style={{
+              position: 'absolute',
+              inset: 0,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: '#94a3b8',
+              fontSize: 13,
+              padding: 20,
+              textAlign: 'center',
+              background: '#0a0f1e',
+              borderRadius: 6,
+              pointerEvents: 'none',
+            }}
+          >
+            {volumeStatus || '当前序列不支持 Volume 三切面重建，请切换到 Stack 查看'}
+          </div>
+        )}
       </div>
     </div>
   );

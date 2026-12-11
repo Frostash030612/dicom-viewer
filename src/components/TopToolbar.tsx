@@ -1,7 +1,7 @@
 /**
  * 文件说明：顶部全局导航与窗口切换栏组件（src/components/TopToolbar.tsx）
- * 职责：只放全局级操作（历史侧栏开关、上传新文件夹、切换序列、Orthanc 入口、当前序列与 WW/WL 状态、
- *       四种窗口模式切换、CT 模态下的 MPR 窗宽预设及全局一键复位）；2D 专属工具已内聚到 StackViewportPanel。
+ * 职责：提供本次序列侧栏开关、重新上传按钮、当前序列与 WW/WL 状态、
+ *       Stack / Volume / 3D / Generic 四种视图模式切换、CT 模态下 Volume 窗宽预设及全局复位按钮。
  */
 import type { LayoutMode } from '../types/viewer';
 
@@ -15,8 +15,6 @@ interface TopToolbarProps {
   layoutMode: LayoutMode;
   onToggleSidebar: () => void;
   onOpenUpload: () => void;
-  onOpenSeriesPicker: () => void;
-  onOpenOrthancPicker: () => void;
   onChangeLayoutMode: (mode: LayoutMode) => void;
   onApplyWindowPreset: (ww: number, wl: number) => void;
   onReset: () => void;
@@ -32,8 +30,6 @@ export function TopToolbar({
   layoutMode,
   onToggleSidebar,
   onOpenUpload,
-  onOpenSeriesPicker,
-  onOpenOrthancPicker,
   onChangeLayoutMode,
   onApplyWindowPreset,
   onReset,
@@ -52,7 +48,7 @@ export function TopToolbar({
         flexShrink: 0,
       }}
     >
-      {/* 左侧：历史侧栏开关 / 上传 / 切换序列 / Orthanc 入口 / 当前序列状态 */}
+      {/* 左侧：本次序列侧栏开关 / 重新上传 / 当前序列状态 */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
         <button
           onClick={onToggleSidebar}
@@ -67,7 +63,7 @@ export function TopToolbar({
             cursor: 'pointer',
           }}
         >
-          历史侧栏 ({localSeriesCount})
+          本次序列 ({localSeriesCount})
         </button>
 
         <button
@@ -83,39 +79,7 @@ export function TopToolbar({
             cursor: 'pointer',
           }}
         >
-          上传新文件夹
-        </button>
-
-        {localSeriesCount > 0 && (
-          <button
-            onClick={onOpenSeriesPicker}
-            style={{
-              padding: '6px 12px',
-              borderRadius: 6,
-              border: '1px solid #334155',
-              background: '#1e293b',
-              color: '#f8fafc',
-              fontSize: 12.5,
-              cursor: 'pointer',
-            }}
-          >
-            切换序列 ({localSeriesCount})
-          </button>
-        )}
-
-        <button
-          onClick={onOpenOrthancPicker}
-          style={{
-            padding: '6px 10px',
-            borderRadius: 6,
-            border: '1px solid #334155',
-            background: '#1e293b',
-            color: '#cbd5e1',
-            fontSize: 12,
-            cursor: 'pointer',
-          }}
-        >
-          Orthanc PACS
+          重新上传
         </button>
 
         {activeSeriesTitle && (
@@ -125,19 +89,19 @@ export function TopToolbar({
         )}
       </div>
 
-      {/* 中间：主窗口(2D+3D) / 独立三视图MPR / 仅2D / 仅3D 切换 */}
+      {/* 中间：Stack / Volume / 3D / Generic 四种模式切换 */}
       <div style={{ display: 'flex', gap: 6 }}>
         {([
-          ['split', '主窗口 (2D + 3D立体)'],
-          ['mpr', '三视图 MPR'],
-          ['stack', '仅 2D'],
-          ['vr', '仅 3D'],
+          ['stack', 'Stack'],
+          ['volume', 'Volume'],
+          ['3d', '3D'],
+          ['generic', 'Generic'],
         ] as [LayoutMode, string][]).map(([mode, label]) => (
           <button
             key={mode}
             onClick={() => onChangeLayoutMode(mode)}
             style={{
-              padding: '5px 11px',
+              padding: '5px 14px',
               borderRadius: 6,
               border: '1px solid #334155',
               background: layoutMode === mode ? '#0f766e' : '#1e293b',
@@ -152,9 +116,9 @@ export function TopToolbar({
         ))}
       </div>
 
-      {/* 右侧：在独立三视图 MPR 查看 CT 时保留快捷窗宽预设 + 全局复位按钮 */}
+      {/* 右侧：在 Volume 视图查看 CT 时提供快捷窗宽预设 + 全局复位 */}
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-        {activeModality === 'CT' && layoutMode === 'mpr' && (
+        {activeModality === 'CT' && layoutMode === 'volume' && (
           <>
             <button onClick={() => onApplyWindowPreset(1500, -600)} style={{ padding: '5px 9px', borderRadius: 6, border: '1px solid #334155', background: '#1e293b', color: '#f8fafc', fontSize: 12, cursor: 'pointer' }}>肺窗</button>
             <button onClick={() => onApplyWindowPreset(400, 40)} style={{ padding: '5px 9px', borderRadius: 6, border: '1px solid #334155', background: '#1e293b', color: '#f8fafc', fontSize: 12, cursor: 'pointer' }}>纵隔窗</button>

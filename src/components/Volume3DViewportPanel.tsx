@@ -49,8 +49,9 @@ export function Volume3DViewportPanel({
   visible,
   resetTick,
 }: Volume3DViewportPanelProps) {
-  // 3D 立体画布容器和 3D 预设状态
+  // 3D 立体画布容器、初始正面朝向快照和 3D 预设状态
   const vrElRef = useRef<HTMLDivElement | null>(null);
+  const defaultOriRef = useRef<{ viewPlaneNormal: Types.Point3; viewUp: Types.Point3 } | null>(null);
   const [engineReadyTick, setEngineReadyTick] = useState(0);
   const [preset3D, setPreset3D] = useState<string>('MR-Default');
 
@@ -93,6 +94,18 @@ export function Volume3DViewportPanel({
         bindings: [{ mouseButton: ToolEnums.MouseBindings.Secondary }],
       });
       vrGroup.addViewport(VOLUME_3D_VP_ID, SHARED_ENGINE_ID);
+
+      // 记录刚启用时的初始正面朝向（CORONAL），供后续「全部复位」恢复 3D 旋转角度
+      const initVp = engine.getViewport(VOLUME_3D_VP_ID) as Types.IVolumeViewport | undefined;
+      if (initVp) {
+        const initCam = initVp.getCamera();
+        if (initCam.viewPlaneNormal && initCam.viewUp) {
+          defaultOriRef.current = {
+            viewPlaneNormal: [...initCam.viewPlaneNormal] as Types.Point3,
+            viewUp: [...initCam.viewUp] as Types.Point3,
+          };
+        }
+      }
 
       setEngineReadyTick((t) => t + 1);
     }
@@ -175,6 +188,12 @@ export function Volume3DViewportPanel({
         setPreset3D(defaultPreset);
 
         vrVp!.setProperties({ preset: defaultPreset });
+        if (defaultOriRef.current) {
+          vrVp!.setCamera({
+            viewPlaneNormal: [...defaultOriRef.current.viewPlaneNormal] as Types.Point3,
+            viewUp: [...defaultOriRef.current.viewUp] as Types.Point3,
+          });
+        }
         vrVp!.resetCamera();
         vrVp!.render();
       } catch {
@@ -188,7 +207,7 @@ export function Volume3DViewportPanel({
     };
   }, [volumeId, modality, engineReadyTick]);
 
-  // 3. 响应顶部「复位」指令：归位 3D 旋转视角并保留当前材质预设
+  // 3. 响应顶部「全部复位」指令：同时恢复 3D 初始旋转朝向、缩放/平移视角与当前材质预设
   useEffect(() => {
     if (resetTick === 0) return;
     const vrVp = getSharedRenderingEngine().getViewport(VOLUME_3D_VP_ID) as
@@ -196,6 +215,13 @@ export function Volume3DViewportPanel({
       | undefined;
     if (!vrVp || !volumeId) return;
     try {
+      // VolumeViewport3D.resetCamera() 默认只复位平移/缩放，需先恢复初始 viewPlaneNormal/viewUp 才能把旋转归正
+      if (defaultOriRef.current) {
+        vrVp.setCamera({
+          viewPlaneNormal: [...defaultOriRef.current.viewPlaneNormal] as Types.Point3,
+          viewUp: [...defaultOriRef.current.viewUp] as Types.Point3,
+        });
+      }
       vrVp.resetCamera();
       vrVp.setProperties({ preset: preset3D });
       vrVp.render();
@@ -236,14 +262,17 @@ export function Volume3DViewportPanel({
   return (
     <div
       style={{
-        flex: 1.15,
-        minWidth: 0,
-        display: visible ? 'flex' : 'none',
+        position: 'absolute',
+        inset: 0,
+        display: 'flex',
         flexDirection: 'column',
         border: '1px solid #a855f7',
         borderRadius: 8,
         padding: 8,
         background: '#0f172a',
+        visibility: visible ? 'visible' : 'hidden',
+        pointerEvents: visible ? 'auto' : 'none',
+        zIndex: visible ? 2 : 0,
       }}
     >
       <div
@@ -257,7 +286,7 @@ export function Volume3DViewportPanel({
         }}
       >
         <span style={{ fontSize: 12.5, color: '#c084fc' }}>
-          3D 立体模型（左键拖动旋转 · 滚轮缩放 · 右键平移） — {volumeStatus}
+          3D 视图（左键拖动旋转 · 滚轮缩放 · 右键平移） — {volumeStatus}
         </span>
         <select
           value={preset3D}
@@ -281,8 +310,6 @@ export function Volume3DViewportPanel({
         </select>
       </div>
       <div
-        ref={vrElRef}
-        onContextMenu={(e) => e.preventDefault()}
         style={{
           flex: 1,
           width: '100%',
@@ -290,7 +317,37 @@ export function Volume3DViewportPanel({
           overflow: 'hidden',
           background: '#0a0f1e',
         }}
-      />
+      >
+        <div
+          ref={vrElRef}
+          onContextMenu={(e) => e.preventDefault()}
+          style={{
+            width: '100%',
+            height: '100%',
+            position: 'relative',
+            overflow: 'hidden',
+            visibility: visible && volumeId ? 'visible' : 'hidden',
+          }}
+        />
+        {!volumeId && (
+          <div
+            style={{
+              position: 'absolute',
+              inset: 0,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: '#94a3b8',
+              fontSize: 13,
+              padding: 20,
+              textAlign: 'center',
+              pointerEvents: 'none',
+            }}
+          >
+            {volumeStatus || '当前序列不支持 3D 容积重建'}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

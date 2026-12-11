@@ -7,11 +7,14 @@
 // 左键工具栏：调窗，测距，缩放，平移
 export type LeftTool = 'WindowLevel' | 'Length' | 'Zoom' | 'Pan';
 
-// 四种窗口模式：主窗口(2D+3D立体) / 独立三视图MPR / 仅2D切片 / 仅3D立体
-export type LayoutMode = 'split' | 'mpr' | 'stack' | 'vr';
+// 三种窗口模式：stack/volume/3D/generic(暂时未做)
+export type LayoutMode = 'stack' | 'volume' | '3d' | 'generic';
 
-// 页面四个阶段：上传页 / 序列选择页 / Orthanc选择页 / 阅片主界面
-export type ViewStage = 'upload' | 'select-series' | 'orthanc-picker' | 'viewer';
+//三个切面键名（用于侧栏显示 Ax / Sag / Cor 切面标签）
+export type PlaneKey = 'axial' | 'sagittal' | 'coronal';
+
+// 页面四个阶段：上传页 / 序列选择页 / 阅片主界面
+export type ViewStage = 'upload' | 'select-series' | 'viewer';
 
 export interface VoiRangeValue {
   lower: number;

@@ -9,13 +9,6 @@ import { cache, utilities as csUtilities } from '@cornerstonejs/core';
 import cornerstoneDICOMImageLoader from '@cornerstonejs/dicom-image-loader';
 import { initCornerstone } from './services/cornerstoneInit';
 import { resizeSharedRenderingEngine } from './services/engineManager';
-import {
-  DicomJson,
-  fetchSeries,
-  fetchSeriesImageIds,
-  fetchStudies,
-  getTagString,
-} from './services/dicomApi';
 import { LocalSeriesGroup, parseLocalDicomFiles } from './services/localDicomLoader';
 import { buildSharedVolume, releaseSharedVolume } from './services/volumeManager';
 import { StackViewportPanel } from './components/StackViewportPanel';
@@ -24,6 +17,7 @@ import { MprViewportPanel } from './components/MprViewportPanel';
 import { TopToolbar } from './components/TopToolbar';
 import { UploadOverlay } from './components/UploadOverlay';
 import { HistorySidebar } from './components/HistorySidebar';
+import { GenericViewportPanel } from './components/GenericViewportPanel';
 import type {
   ActiveSeries,
   LayoutMode,
@@ -48,19 +42,13 @@ export default function App() {
   const [selectedLocalUid, setSelectedLocalUid] = useState<string>('');
   const [scanStatus, setScanStatus] = useState<string>('');
 
-  // Orthanc 备用选择状态
-  const [studies, setStudies] = useState<DicomJson[]>([]);
-  const [selectedStudyUid, setSelectedStudyUid] = useState<string>('');
-  const [seriesList, setSeriesList] = useState<DicomJson[]>([]);
-  const [orthancStatus, setOrthancStatus] = useState<string>('');
-
   // 当前加载序列与共享 3D Volume 状态
   const [activeSeries, setActiveSeries] = useState<ActiveSeries | null>(null);
   const [sharedVolumeId, setSharedVolumeId] = useState<string | null>(null);
   const [volumeStatus, setVolumeStatus] = useState<string>('等待选择多层序列...');
 
   // 布局与全局同步指令（窗宽预设 / 复位）
-  const [layoutMode, setLayoutMode] = useState<LayoutMode>('split');
+  const [layoutMode, setLayoutMode] = useState<LayoutMode>('volume'); //默认模式是volume
   const [stackStatusText, setStackStatusText] = useState<string>('就绪');
   const [voiText, setVoiText] = useState<string>('');
   const [autoVoiRange, setAutoVoiRange] = useState<VoiRangeValue | undefined>(undefined);
@@ -153,6 +141,21 @@ export default function App() {
     if (!files.length) return;
     setScanStatus(`正在扫描 ${files.length} 个文件...`);
     try {
+      //在注册新文件前清空缓存
+      if (activeVolumeIdRef.current) {
+        const oldVolId = activeVolumeIdRef.current;
+        activeVolumeIdRef.current = null;
+        setSharedVolumeId(null);
+        await new Promise((r) => setTimeout(r, 0));
+        releaseSharedVolume(oldVolId);
+      }
+      try {
+        cornerstoneDICOMImageLoader.wadouri.fileManager.purge();
+        cache.purgeCache();
+      } catch {
+        //忽略
+      }
+
       const groups = await parseLocalDicomFiles(files, (done, total) => {
         setScanStatus(`正在解析 DICOM 头部 ${done} / ${total}...`);
       });
@@ -161,18 +164,8 @@ export default function App() {
         return;
       }
 
-      // 按 SeriesInstanceUID 去重合并到历史上传列表，避免重复上传产生冗余条目
-      setLocalSeriesList((prev) => {
-        const merged = new Map<string, LocalSeriesGroup>();
-        prev.forEach((item) => merged.set(item.seriesUid, item));
-        groups.forEach((item) => merged.set(item.seriesUid, item));
-        return Array.from(merged.values()).sort(
-          (a, b) =>
-            a.modality.localeCompare(b.modality) ||
-            a.patientName.localeCompare(b.patientName) ||
-            a.seriesDescription.localeCompare(b.seriesDescription)
-        );
-      });
+      //替换成这次上传的序列，不保留历史堆积
+      setLocalSeriesList(groups);
       setScanStatus('');
 
       // 本次上传仅 1 组序列时直接打开阅片；本次上传包含多组序列时展示「选择序列」列表
@@ -186,38 +179,9 @@ export default function App() {
     }
   }
 
-  // 从历史侧栏移除单条序列
-  function handleRemoveLocalSeries(seriesUid: string) {
-    setLocalSeriesList((prev) => prev.filter((item) => item.seriesUid !== seriesUid));
-    if (selectedLocalUid === seriesUid) {
-      setSelectedLocalUid('');
-    }
-  }
-
-  // 一键清空历史上传列表并释放本地 File 句柄与图像缓存
-  function handleClearLocalHistory() {
-    setLocalSeriesList([]);
-    setSelectedLocalUid('');
-    if (activeSeries?.source === 'local') {
-      setActiveSeries(null);
-      setSharedVolumeId(null);
-      releaseSharedVolume(activeVolumeIdRef.current);
-      activeVolumeIdRef.current = null;
-      setVoiText('');
-      setStackStatusText('已清空历史上传记录');
-      setVolumeStatus('等待选择多层序列...');
-    }
-    try {
-      cornerstoneDICOMImageLoader.wadouri.fileManager.purge();
-      cache.purgeCache();
-    } catch {
-      // ignore
-    }
-  }
-
-  function handleSelectLocalSeries(group: LocalSeriesGroup) {
-    setSelectedLocalUid(group.seriesUid);
-    activateSeries({
+  //转换函数，方便分槽和手动点击复用
+  function toActiveSeries(group: LocalSeriesGroup): ActiveSeries {
+    return {
       id: `local:${group.seriesUid}:${Date.now()}`,
       title: `[${group.modality}] ${group.seriesDescription} · ${group.patientName}`,
       modality: group.modality,
@@ -230,51 +194,19 @@ export default function App() {
       slope: group.slope,
       intercept: group.intercept,
       photometric: group.photometric,
-    });
+    };
   }
 
-  // 打开 Orthanc PACS 备用序列选择
-  async function handleOpenOrthancPicker() {
-    setViewStage('orthanc-picker');
-    setOrthancStatus('正在连接 Orthanc PACS...');
-    try {
-      const list = await fetchStudies();
-      setStudies(list);
-      setOrthancStatus(list.length ? `已连接 Orthanc，共 ${list.length} 条检查` : 'Orthanc 中暂无影像');
-    } catch (err) {
-      setOrthancStatus(`无法连接 Orthanc（请确认 Docker Orthanc 已启动）: ${String(err)}`);
-    }
-  }
+  //点选序列后同步更新当前活跃序列
+  function handleSelectLocalSeries(group: LocalSeriesGroup) {
+    setSelectedLocalUid(group.seriesUid);
+    const series = toActiveSeries(group);
 
-  // 点击案例加载下拉序列列表
-  async function handleSelectStudy(studyUid: string) {
-    setSelectedStudyUid(studyUid);
-    setSeriesList([]);
-    try {
-      setSeriesList(await fetchSeries(studyUid));
-    } catch (err) {
-      setOrthancStatus(`获取序列失败: ${String(err)}`);
+    //多帧单文件/单张切片不支持 Volume/3D，自动切到Stack避免看到空占位
+    if (!group.canBuildVolume) {
+      setLayoutMode('stack');
     }
-  }
-
-  // 点击某个 Orthanc 序列，拉取 imageIds 并下发给各视口组件
-  async function handleSelectOrthancSeries(ser: DicomJson) {
-    const serUid = getTagString(ser, '0020000E');
-    const mod = getTagString(ser, '00080060', 'OT');
-    const desc = getTagString(ser, '0008103E', '未命名序列');
-    try {
-      const imageIds = await fetchSeriesImageIds(selectedStudyUid, serUid);
-      activateSeries({
-        id: `orthanc:${serUid}:${Date.now()}`,
-        title: `[${mod}] ${desc} (Orthanc)`,
-        modality: mod,
-        source: 'orthanc',
-        imageIds,
-        canBuildVolume: imageIds.length >= 2,
-      });
-    } catch (err) {
-      setStackStatusText(`Orthanc 加载失败: ${String(err)}`);
-    }
+    activateSeries(series);
   }
 
   // 一键应用窗宽窗位预设（WW：Window Width窗宽，WL：Window Level窗位）
@@ -338,27 +270,23 @@ export default function App() {
         layoutMode={layoutMode}
         onToggleSidebar={() => setSidebarOpen((v) => !v)}
         onOpenUpload={() => setViewStage('upload')}
-        onOpenSeriesPicker={() => setViewStage('select-series')}
-        onOpenOrthancPicker={() => void handleOpenOrthancPicker()}
         onChangeLayoutMode={setLayoutMode}
         onApplyWindowPreset={handleApplyWindowPreset}
         onReset={handleResetAll}
       />
 
-      {/* 主体区：左侧可折叠历史上传侧栏 + 右侧核心视口舞台 */}
+      {/* 主体区：左侧本次上传序列侧栏 + 右侧核心视口舞台 */}
       <div style={{ flex: 1, minHeight: 0, display: 'flex', overflow: 'hidden' }}>
         <HistorySidebar
           open={sidebarOpen}
           seriesList={localSeriesList}
           selectedSeriesUid={selectedLocalUid}
           onSelectSeries={handleSelectLocalSeries}
-          onRemoveSeries={handleRemoveLocalSeries}
-          onClearAll={handleClearLocalHistory}
-          onAppendFolder={() => folderInputRef.current?.click()}
+          onReupload={() => folderInputRef.current?.click()}
           onClose={() => setSidebarOpen(false)}
         />
 
-        {/* 核心视口舞台：3 个独立 Viewport 组件常驻，切窗不销毁 WebGL 上下文 */}
+        {/* 核心视口舞台：stack(单窗) / volume(三切面MPR) / 3d(单窗) / generic(预留) */}
         <main
           style={{
             flex: 1,
@@ -368,70 +296,54 @@ export default function App() {
             margin: 12,
           }}
         >
-          {/* 主窗口：左侧 2D Stack + 右侧 3D 立体模型（两者为完全解耦的独立组件） */}
-          <div
-            style={{
-              position: 'absolute',
-              inset: 0,
-              display: 'flex',
-              gap: 12,
-              visibility: layoutMode === 'mpr' ? 'hidden' : 'visible',
-              pointerEvents: layoutMode === 'mpr' ? 'none' : 'auto',
-              zIndex: layoutMode === 'mpr' ? 0 : 2,
-            }}
-          >
-            <StackViewportPanel
-              series={activeSeries}
-              visible={layoutMode !== 'vr'}
-              voiCommand={voiCommand}
-              resetTick={resetTick}
-              onApplyWindowPreset={handleApplyWindowPreset}
-              onVoiTextChange={setVoiText}
-              onAutoVoiRange={setAutoVoiRange}
-              onStatusChange={setStackStatusText}
-            />
+          {/* stack单窗口视口 */}
+          <StackViewportPanel
+            series={activeSeries}
+            visible={layoutMode === 'stack'}
+            voiCommand={voiCommand}
+            resetTick={resetTick}
+            onApplyWindowPreset={handleApplyWindowPreset}
+            onVoiTextChange={setVoiText}
+            onAutoVoiRange={setAutoVoiRange}
+            onStatusChange={setStackStatusText}
+          />
 
-            <Volume3DViewportPanel
-              volumeId={sharedVolumeId}
-              volumeStatus={volumeStatus}
-              modality={activeSeries?.modality ?? 'MR'}
-              visible={layoutMode !== 'stack'}
-              resetTick={resetTick}
-            />
-          </div>
-
-          {/* 独立三视图 MPR 窗口（独立组件，共享同一个 sharedVolumeId） */}
+          {/* volume三切面MPR视口 */}
           <MprViewportPanel
             volumeId={sharedVolumeId}
             volumeStatus={volumeStatus}
-            visible={layoutMode === 'mpr' && viewStage === 'viewer'}
+            visible={layoutMode === 'volume' && viewStage === 'viewer'}
             autoVoiRange={autoVoiRange}
             voiCommand={voiCommand}
             resetTick={resetTick}
           />
+
+          {/* 3d单窗口立体视口 */}
+          <Volume3DViewportPanel
+            volumeId={sharedVolumeId}
+            volumeStatus={volumeStatus}
+            modality={activeSeries?.modality ?? 'MR'}
+            visible={layoutMode === '3d'}
+            resetTick={resetTick}
+          />
+
+          {/* 预留的generic界面 */}
+          <GenericViewportPanel visible={layoutMode === 'generic'} />
         </main>
       </div>
 
-      {/* 全屏覆盖层：上传页 / 序列选择页 / Orthanc PACS 选择页 */}
+      {/* 全屏覆盖层：仅保留本地上传页与本次序列选择页 */}
       <UploadOverlay
         viewStage={viewStage}
         hasLoadedAny={hasLoadedAny}
         scanStatus={scanStatus}
         localSeriesList={localSeriesList}
         selectedLocalUid={selectedLocalUid}
-        studies={studies}
-        selectedStudyUid={selectedStudyUid}
-        seriesList={seriesList}
-        orthancStatus={orthancStatus}
         onTriggerFolderPick={() => folderInputRef.current?.click()}
         onTriggerFilesPick={() => filesInputRef.current?.click()}
         onDropFiles={(files) => void handleIncomingFiles(files)}
         onSelectLocalSeries={handleSelectLocalSeries}
-        onOpenOrthancPicker={() => void handleOpenOrthancPicker()}
-        onSelectStudy={(uid) => void handleSelectStudy(uid)}
-        onSelectOrthancSeries={(ser) => void handleSelectOrthancSeries(ser)}
         onCloseToViewer={() => setViewStage('viewer')}
-        onBackToUpload={() => setViewStage('upload')}
       />
     </div>
   );

@@ -7,6 +7,7 @@
 import { imageLoader } from '@cornerstonejs/core';
 import cornerstoneDICOMImageLoader from '@cornerstonejs/dicom-image-loader';
 import dicomParser from 'dicom-parser';
+import type { PlaneKey } from '../types/viewer';
 
 export interface LocalSeriesGroup {
   seriesUid: string;
@@ -25,6 +26,7 @@ export interface LocalSeriesGroup {
   intercept: number;
   photometric: string;
   imageIds: string[];
+  plane: PlaneKey;
 }
 
 interface ParsedLocalItem {
@@ -38,7 +40,7 @@ interface ParsedLocalItem {
   samplesPerPixel: number;
   photometric: string;
   numFrames: number;
-  instanceNumber: number;
+  instanceNumber?: number;
   ipp?: number[];
   iop?: number[];
   defaultWW?: number;
@@ -67,6 +69,19 @@ function formatPatientName(raw?: string): string {
   return cleaned || '本地患者';
 }
 
+//几何判定函数
+//根据IOP(0020,0037)行*列叉乘出的法向量最大分量，判断序列是否属于Axial/Sagittal/Coronal
+function detectPlaneFromIop(iop?: number[]): PlaneKey {
+  if (!iop || iop.length !== 6) return 'axial';
+  const [rx, ry, rz, cx, cy, cz] = iop;
+  const nx = Math.abs(ry * cz - rz * cy);
+  const ny = Math.abs(rz * cx - rx * cz);
+  const nz = Math.abs(rx * cy - ry * cx);
+  if (nx >= ny && nx >= nz) return 'sagittal';
+  if (ny >= nx && ny >= nz) return 'coronal';
+  return 'axial';
+}
+
 function sortAndAssessGroup(items: ParsedLocalItem[]): {
   sorted: ParsedLocalItem[];
   canBuildVolume: boolean;
@@ -88,6 +103,7 @@ function sortAndAssessGroup(items: ParsedLocalItem[]): {
   let sorted: ParsedLocalItem[];
   let uniqueProjCount = 0;
 
+  //计算法向量来排版切片
   if (firstIop && firstIop.length === 6 && allHaveIpp && items.length > 1) {
     const [rx, ry, rz, cx, cy, cz] = firstIop;
     const nx = ry * cz - rz * cy;
@@ -100,17 +116,25 @@ function sortAndAssessGroup(items: ParsedLocalItem[]): {
     }));
     uniqueProjCount = new Set(projected.map((p) => p.proj.toFixed(3))).size;
 
+    //空间投影排序
     if (uniqueProjCount > 1) {
       projected.sort((a, b) => a.proj - b.proj);
+      //保持空间严格连续，对齐设备的InstanceNumber方向，例如从头到脚的编号
+      const firstInst = projected[0].item.instanceNumber;
+      const lastInst = projected[projected.length - 1].item.instanceNumber;
+      //如果发现顺序相反，就反转排序
+      if (firstInst !== undefined && lastInst !== undefined && firstInst > lastInst){
+        projected.reverse();
+      }
       sorted = projected.map((p) => p.item);
     } else {
       sorted = [...items].sort(
-        (a, b) => a.instanceNumber - b.instanceNumber || a.file.name.localeCompare(b.file.name)
+        (a, b) => (a.instanceNumber ?? Number.MAX_SAFE_INTEGER) - (b.instanceNumber ?? Number.MAX_SAFE_INTEGER) || a.file.name.localeCompare(b.file.name)
       );
     }
   } else {
     sorted = [...items].sort(
-      (a, b) => a.instanceNumber - b.instanceNumber || a.file.name.localeCompare(b.file.name)
+      (a, b) => (a.instanceNumber ?? Number.MAX_SAFE_INTEGER) - (b.instanceNumber ?? Number.MAX_SAFE_INTEGER) || a.file.name.localeCompare(b.file.name)
     );
   }
 
@@ -174,7 +198,7 @@ export async function parseLocalDicomFiles(
         samplesPerPixel: ds.uint16('x00280002') ?? 1,
         photometric: ds.string('x00280004') || 'MONOCHROME2',
         numFrames: Math.max(1, Math.floor(parseFirstNumber(ds, 'x00280008') ?? 1)),
-        instanceNumber: parseFirstNumber(ds, 'x00200013') ?? i,
+        instanceNumber: parseFirstNumber(ds, 'x00200013'),
         ipp: parseNumberArray(ds, 'x00200032'),
         iop: parseNumberArray(ds, 'x00200037'),
         defaultWW: parseFirstNumber(ds, 'x00281051'),
@@ -232,6 +256,7 @@ export async function parseLocalDicomFiles(
       intercept: first.intercept,
       photometric: first.photometric,
       imageIds,
+      plane: detectPlaneFromIop(first.iop),
     });
   }
 

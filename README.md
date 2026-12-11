@@ -1,22 +1,25 @@
-# Cornerstone3D v5 医学影像阅片器（2D Stack + 3D 立体 VR + 独立三视图 MPR）
+# Cornerstone3D v5 医学影像阅片器（Stack / Volume / 3D / Generic）
 
-基于 **Cornerstone3D `5.28.1` + React 18 + TypeScript + Vite 5 + pnpm** 构建的模块化 Web 医学影像阅片器，运行在 **WSL2（Ubuntu 24.04）**，支持**本地 DICOM 文件夹导入（兼容 `.dcm` / `.MR` / 无后缀 / 多层嵌套目录）**以及 **Orthanc DICOMweb（QIDO-RS / WADO-RS）** 双数据源。
+基于 **Cornerstone3D `5.28.1` + React 18 + TypeScript + Vite 5 + pnpm** 构建的模块化 Web 医学影像阅片器，运行在 **WSL2（Ubuntu 24.04）**，主打**纯前端本地 DICOM 文件夹极速导入（兼容 `.dcm` / `.MR` / 无后缀 / 多层嵌套目录）**，同时保留 `dicomApi.ts` 备用 Orthanc DICOMweb（QIDO-RS / WADO-RS）服务层。
+
+> 原理与架构深度说明见中文文档：
+> - [Stack与Volume及3D视口区别说明.md](docs/Stack与Volume及3D视口区别说明.md)
+> - [斜扫切片空间向量与MPR裁切不全原因说明.md](docs/斜扫切片空间向量与MPR裁切不全原因说明.md)
 
 ---
 
 ## 1. 核心功能特性
 
-- **可折叠会话级历史上传侧栏（`HistorySidebar`）**：支持多次追加上传不同文件夹，按 `SeriesInstanceUID` 自动去重合并（零磁盘冗余），支持关键词筛选、单条移除（`×`）、一键清空释放缓存以及随时折叠腾出大屏空间。
-- **简洁引导式交互**：一进页面即居中「上传」落地页（支持点击选文件夹、选多文件、直接拖拽文件夹），自动极速扫描头部并按 `SeriesInstanceUID` 分组展示「选择要查看的序列」。
-- **组件化独立 Viewport 架构**：2D Stack、3D 立体 VR、三视图 MPR 拆分为三个完全解耦的独立组件，底层通过 `engineManager` 复用唯一的共享 `RenderingEngine`（只占 1 个 WebGL2 上下文），各自通过 `enableElement` / `disableElement` 独立管理自己的视口、`ToolGroup` 与 `ResizeObserver`，并通过 `volumeManager` **共享同一份 3D `volumeId`**（不重复下载、不占双倍显存）。
-- **四种一键切换窗口模式**（视口常驻不销毁 WebGL，切窗零重载）：
-  - **主窗口 (2D + 3D立体)**：左侧 2D 切片浏览 + 右侧大屏 3D 容积渲染模型；
-  - **三视图 MPR**：独立全屏窗口，展示 Axial（轴位）+ Sagittal（矢状位）+ Coronal（冠状位）及红/黄/绿十字定位线三视图联动；
-  - **仅 2D** / **仅 3D**：单屏全幅放大。
-- **丰富的临床阅片交互**：
-  - 2D Stack：左键可切调窗（WW/WL）/ 直线测距（mm）/ 缩放 / 平移，中键平移，右键缩放，滚轮/滑块切层，肺窗/纵隔窗/骨窗预设，无默认窗宽自动兜底（如 FDG PET），`MONOCHROME1` 反相兼容；
-  - 3D 立体模型（`VOLUME_3D`）：左键 360° 球面旋转（`TrackballRotateTool`），滚轮缩放，右键平移，内置 8 种 3D 材质预设实时切换（`CT-Bone` / `CT-Soft-Tissue` / `CT-AAA` / `CT-Lung` / `CT-MIP` / `MR-Default` / `MR-T2-Brain` / `MR-MIP`）；
-  - 三视图 MPR（`ORTHOGRAPHIC`）：左键拖动十字定位线（`CrosshairsTool`）三视图联动，滚轮逐层浏览。
+- **简洁本地上传与本次序列侧栏（`HistorySidebar`）**：一进页面即居中「上传」落地页（支持点击选文件夹、选多文件、直接拖拽文件夹），极速扫头后自动按 `SeriesInstanceUID` 分组并标出原生切面标签（`Ax` / `Sag` / `Cor`）；左侧仅展示**本次上传的序列列表**（点击直接切换，不堆积历史冗余），随时可点击「再次上传」或折叠侧栏腾出视野。
+- **组件化独立 Viewport 架构**：三原生切面 `StackViewportPanel`、三切面 MPR `MprViewportPanel`、单窗口 `Volume3DViewportPanel` 以及 `GenericViewportPanel` 完全解耦，底层通过 `engineManager` 复用唯一的共享 `RenderingEngine`（只占 1 个 WebGL2 上下文），并通过 `volumeManager` **共享同一份 3D `volumeId`**（不重复解码、不占双倍显存）。
+- **顶部四种模式一键切换**（视口常驻不销毁 WebGL，切窗零重载）：
+  - **`Stack`**（1 个 `StackViewport` 单窗口）：直接展示当前选中序列的原始 2D 切片栈（无插值最清晰，兼容所有单层/多帧/单切面序列），内置调窗 / 测距 / 缩放 / 平移 / 清空测距（亦支持点选单条测距线按 `Delete` 删除）、CT 窗宽预设与底部切层滑块；
+  - **`Volume`**（3 个 `VolumeViewport` 1+2 窗口）：对当前选中的连续多层序列构建 3D 体数据，按左大右二实时重建 `Axial`（轴位）/ `Sagittal`（矢状位）/ `Coronal`（冠状位）三切面，支持红/黄/绿 `CrosshairsTool` 十字定位线联动与滚轮切层；
+  - **`3D`**（1 个 `VolumeViewport3D` 窗口）：独占单窗口 3D 立体容积渲染，支持左键 360° 球面旋转（`TrackballRotateTool`）、滚轮缩放、右键平移、8 种 3D 材质预设切换及完整视角/旋转朝向一键复位；
+  - **`Generic`**：预留扩展视图占位。
+- **区分化切片排序策略（与 RadiAnt 顺序一致）**：
+  - **本地上传（`localDicomLoader.ts`）**：只解析到 `PixelData (7FE0,0010)` 之前极速扫头，按 `IOP` 叉乘出法向量与 `IPP` 点积做空间排序，再按首尾 `InstanceNumber (0020,0013)` 自动对齐设备扫描方向（如从头到脚编号的 MR/PET），无坐标时自动降级；
+  - **远程 WADO-RS（`dicomApi.ts`）**：整组 `/metadata` 注入 `wadors.metaDataManager` 后，直接调用 Cornerstone3D 官方 `utilities.sortImageIdsAndGetSpacing(imageIds)` 排序，再对齐 `InstanceNumber` 方向。
 
 ---
 
@@ -49,25 +52,29 @@ dicom-viewer/
 ├── README.md                           # 本说明文档
 ├── start.bat                           # Windows 一键双击启动脚本（自动装 pnpm/依赖并打开浏览器）
 ├── start.sh                            # macOS / Linux / WSL 一键启动脚本
+├── docs/                               # 中文原理与架构说明文档
+│   ├── Stack与Volume及3D视口区别说明.md  # Stack / Volume / 3D 三大视口区别与三切面原理说明
+│   └── 斜扫切片空间向量与MPR裁切不全原因说明.md # 斜扫 MRI 空间法向量、MPR 直边裁切与切片保序原理
 ├── recon/                              # 本地外来测试数据集（已在 .gitignore 中忽略，不会推到 GitHub）
 └── src/
     ├── main.tsx                        # React 入口：挂载 <App /> 到 #root
-    ├── App.tsx                         # 顶层编排组件：管理页面阶段、当前序列、共享 volumeId 与子组件通信
+    ├── App.tsx                         # 顶层编排组件：管理页面阶段、本次序列、activeSeries 与共享 volumeId
     ├── types/
-    │   └── viewer.ts                   # 全局共享类型定义（LeftTool/LayoutMode/ViewStage/ActiveSeries/3D 预设）
+    │   └── viewer.ts                   # 全局共享类型定义（LeftTool/LayoutMode/PlaneKey/ActiveSeries）
     ├── services/
-    │   ├── cornerstoneInit.ts          # Cornerstone3D v5 全局单例初始化（Core/VolumeLoader/Worker/Tools）
+    │   ├── cornerstoneInit.ts          # Cornerstone3D v5 Promise 单例初始化（Core/VolumeLoader/Worker/Tools）
     │   ├── engineManager.ts            # 全局共享 RenderingEngine 单例（单 WebGL2 上下文，各视口组件按需挂载）
-    │   ├── dicomApi.ts                 # Orthanc DICOMweb 客户端（QIDO-RS 查询、WADO-RS 元数据与 wadors: 拼接）
-    │   ├── localDicomLoader.ts         # 本地文件夹/拖拽解析、按 SeriesInstanceUID 自动分组与 dicomfile: 注册
+    │   ├── dicomApi.ts                 # Orthanc DICOMweb 备用远程客户端（使用官方 sortImageIdsAndGetSpacing 排序）
+    │   ├── localDicomLoader.ts         # 本地文件夹解析、IOP 切面识别、空间排序对齐与 dicomfile: 注册
     │   └── volumeManager.ts            # 共享 3D Volume 生命周期管理（构建、本地预加载、安全释放缓存）
     └── components/
-        ├── StackViewportPanel.tsx      # 独立 2D Stack 视口组件（内置 2D 工具栏、CT 预设、切层滑块与 WW/WL 事件）
-        ├── Volume3DViewportPanel.tsx   # 独立 3D 立体 VR 组件（自管 VOLUME_3D_TOOL_GROUP + 3D 材质预设）
-        ├── MprViewportPanel.tsx        # 独立三视图 MPR 组件（自管 VOLUME_TOOL_GROUP + 红黄绿十字线）
-        ├── TopToolbar.tsx              # 顶部全局导航栏（历史侧栏开关/上传/切序列/4 模式切换/全部复位）
-        ├── HistorySidebar.tsx          # 可折叠会话级历史上传侧栏（按 SeriesUID 去重、筛选、单条删除与清空释放）
-        └── UploadOverlay.tsx           # 全屏覆盖层（居中上传落地页 / 序列选择卡片 / Orthanc 序列树）
+        ├── StackViewportPanel.tsx      # 单窗口 2D Stack 视口组件（调窗/测距/清空测距/缩放/平移/CT 预设/切层滑块）
+        ├── Volume3DViewportPanel.tsx   # 单窗口 3D 立体 VR 组件（Trackball 旋转、滚轮缩放、3D 预设与完整复位）
+        ├── MprViewportPanel.tsx        # 1+2 三切面 Volume MPR 组件（左 Axial + 右上 Sagittal + 右下 Coronal 十字线联动）
+        ├── GenericViewportPanel.tsx    # Generic 扩展模式预留占位组件
+        ├── TopToolbar.tsx              # 顶部全局导航栏（本次序列开关/重新上传/Stack·Volume·3D·Generic 切换/全部复位）
+        ├── HistorySidebar.tsx          # 本次上传序列侧栏（Ax/Sag/Cor 标签、点击切换与再次上传）
+        └── UploadOverlay.tsx           # 全屏覆盖层（居中上传落地页 / 本次序列选择卡片）
 ```
 
 ---
@@ -75,21 +82,21 @@ dicom-viewer/
 ## 4. 组件数据流与架构关系
 
 ```text
-                    ┌────────────────────────────────────────┐
-                    │                App.tsx                 │
-                    │  (顶层编排：activeSeries / volumeId)   │
-                    └───────┬──────────┬──────────┬──────────┘
-                            │          │          │
-        imageIds + leftTool │          │ volumeId │ volumeId + voiCommand
-                            ▼          ▼          ▼
-         ┌───────────────────┐  ┌──────────────┐  ┌────────────────────┐
-         │StackViewportPanel │  │Volume3DPanel │  │  MprViewportPanel  │
-         │  (2D Stack 引擎)  │  │ (3D VR 引擎) │  │ (3视图 MPR 引擎)   │
-         │ STACK_TOOL_GROUP  │  │ VR_TOOL_GRP  │  │ VOLUME_TOOL_GROUP  │
-         └───────────────────┘  └──────────────┘  └────────────────────┘
-                                       ▲                    ▲
-                                       └────── 共享 ────────┘
-                                        volumeManager.ts (缓存)
+                    ┌──────────────────────────────────────────────────┐
+                    │                     App.tsx                      │
+                    │     (顶层编排：activeSeries / sharedVolumeId)     │
+                    └───────┬───────────────┬───────────────┬──────────┘
+                            │               │               │
+                 activeSeries     volumeId + voiCommand  volumeId
+                            ▼               ▼               ▼
+         ┌──────────────────────┐  ┌──────────────────┐  ┌───────────────────┐
+         │  StackViewportPanel  │  │ MprViewportPanel │  │Volume3DViewport   │
+         │  (1×StackViewport)   │  │(3×VolumeViewport)│  │ (1×Volume3D单窗)  │
+         │   STACK_TOOL_GROUP   │  │VOLUME_TOOL_GROUP │  │VOLUME_3D_TOOL_GRP │
+         └──────────────────────┘  └──────────────────┘  └───────────────────┘
+                                            ▲                      ▲
+                                            └──────── 共享 ────────┘
+                                             volumeManager.ts (缓存)
 ```
 
 ---
@@ -150,7 +157,11 @@ pnpm preview               # 本地预览生产构建结果（端口 4173）
    - 其底层依赖的 CommonJS 模块（`dicom-parser`、`loglevel`、`pako` 以及 5 个 `@cornerstonejs/codec-*/decodewasmjs`）需通过 `pnpm-workspace.yaml` 的 `publicHoistPattern` 提升，并在 `vite.config.ts` 的 `optimizeDeps.include` 中显式预构建为 ESM。
 2. **`useLegacyMetadataProvider: true`（`cornerstoneInit.ts`）**：
    - 规避 Cornerstone3D `5.28.1` 在 Vite dev 模式下 `dicomfile:` 触发 `@cornerstonejs/metadata` 双实例缓存隔离导致的 `no pixel data in NATURALIZED` 异常。
-3. **工具切换与 `setToolPassive`（`StackViewportPanel.tsx`）**：
+3. **初始化并发竞态锁（`cornerstoneInit.ts`）**：
+   - 使用模块级 **Promise 单例（`initPromise`）** 替代简单布尔标记，防止多个视口组件同时挂载时抢跑 `enableElement`，导致 `csToolsInit()` 漏听 `ELEMENT_ENABLED` 而使滚轮/鼠标工具整体失灵。
+4. **工具切换与 `setToolPassive`（`StackViewportPanel.tsx`）**：
    - Cornerstone3D 的 `setToolActive` 为追加绑定，切换左键工具前必须对所有左键候选工具调用 `setToolPassive` 清掉残留 `Primary` 绑定（中/右键会自动保留）。
-4. **切序列先卸 Actor 再清 Volume 缓存（`App.tsx` + `volumeManager.ts`）**：
-   - 切换序列时先将 `sharedVolumeId` 置空触发 3D 与 MPR 组件 `removeAllActors()`，再调用 `cache.removeVolumeLoadObject`，避免残留上一例画面或悬空引用报错。
+5. **切序列先卸 Actor 再清 Volume 缓存（`App.tsx` + `volumeManager.ts`）**：
+   - 切换序列或重新上传时先将 `sharedVolumeId` 置空并等待一个事件循环让 3D 与 MPR 组件完成 `removeAllActors()`，再调用 `cache.removeVolumeLoadObject`，避免残留上一例画面或悬空引用报错。
+6. **3D 完整视角复位（`Volume3DViewportPanel.tsx`）**：
+   - `VolumeViewport3D.resetCamera()` 默认只复位平移和缩放、不重置旋转朝向，因此在首次启用时快照保存初始 `viewPlaneNormal` / `viewUp`，点击「全部复位」时先还原相机朝向再执行 `resetCamera()`。
