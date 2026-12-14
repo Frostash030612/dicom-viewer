@@ -44,7 +44,83 @@ flowchart LR
 
 ---
 
-## 2. 新旧代码逐行对照（带详细注释）
+## 2. Generic 和旧版两大视口是什么关系？如何替代它们？
+
+很多人一开始容易把 `Generic` 误解成“和 `Stack`、`Volume` 并列的第三种视口”，其实它们不是**并列关系**，而是 **“新一代上位替代 / 二合一”** 的关系：
+
+```mermaid
+flowchart LR
+    subgraph LEGACY["旧版（按数据类型拆成两个独立视口）"]
+        S["StackViewport (STACK)<br/>只负责 2D 原始切片<br/>对应 StackViewportPanel.tsx"]
+        V["VolumeViewport (ORTHOGRAPHIC)<br/>只负责 3D MPR 三切面<br/>对应 MprViewportPanel.tsx"]
+        V3["VolumeViewport3D (VOLUME_3D)<br/>负责 3D 立体容积<br/>对应 Volume3DViewportPanel.tsx"]
+    end
+
+    subgraph NEXT["新版 GenericViewport 家族（替代关系）"]
+        P["PlanarViewport (PLANAR_NEXT)<br/>二合一：同时替代 Stack + Volume MPR<br/>对应 1 个通用 PlanarViewportCell.tsx"]
+        P3["Volume3DViewport (VOLUME_3D_NEXT)<br/>替代旧版 VolumeViewport3D"]
+    end
+
+    S -- "完全替代" --> P
+    V -- "完全替代" --> P
+    V3 -- "完全替代" --> P3
+```
+
+> [!TIP]
+> **为什么本项目顶部同时有 `Stack` / `Volume` / `3D` / `Generic` 四个 Tab？**  
+> 因为当前阶段把 `Generic` 当作**独立学习与验证区**，不破坏已调通的旧版基线。一旦你在 `Generic` 里把所有功能验证稳定，就可以用 `src/generic/` 直接**替代掉** `StackViewportPanel.tsx` 和 `MprViewportPanel.tsx`。
+
+### 具体怎么替代？有两条路径
+
+#### 路径一：零改动兼容替代（全局开关平滑过渡）
+如果你不想立刻重写现有组件，只需要在 [cornerstoneInit.ts](../src/services/cornerstoneInit.ts) 初始化时打开一个开关：
+
+```ts
+import { init as csRenderInit } from '@cornerstonejs/core';
+
+// 开启后，旧代码里的 ViewportType.STACK 和 ViewportType.ORTHOGRAPHIC
+// 会由底层自动映射到 PLANAR_NEXT，同时保留 setStack / setVolumes 兼容适配器
+await csRenderInit({
+  rendering: {
+    useGenericViewport: true,
+  },
+});
+```
+- **适合场景**：已有庞大旧代码、想先低成本验证新引擎稳定性。
+- **缺点**：代码表面还是旧写法，享受不到多图层融合、纯语义 `ViewState` 等新特性。
+
+#### 路径二：原生架构替代（彻底合并旧组件，推荐）
+用我们在 `src/generic/` 里写好的**同一个 `<PlanarViewportCell />`**，直接按布局替换掉旧版的两个独立大组件：
+
+```tsx
+// ① 替代旧版 StackViewportPanel.tsx（2D 单窗原始切片）
+// 原理：不传 volumeId + orientation 设为 ACQUISITION -> 底层自动走 2D Stack 渲染路径
+<PlanarViewportCell
+  viewportId="MAIN_2D_VP"
+  toolGroupId="PLANAR_TOOL_GROUP"
+  imageIds={activeSeries.imageIds}
+  volumeId={null}
+  orientation={Enums.OrientationAxis.ACQUISITION}
+/>
+
+// ② 替代旧版 MprViewportPanel.tsx（3D MPR 三视图）
+// 原理：传入共享 volumeId + 指定三个正交切面 -> 底层自动走 3D 体切片 MPR 渲染路径
+<div className="mpr-grid">
+  <PlanarViewportCell viewportId="MPR_AX" toolGroupId="MPR_TG" imageIds={imageIds} volumeId={sharedVolumeId} orientation={Enums.OrientationAxis.AXIAL} />
+  <PlanarViewportCell viewportId="MPR_SAG" toolGroupId="MPR_TG" imageIds={imageIds} volumeId={sharedVolumeId} orientation={Enums.OrientationAxis.SAGITTAL} />
+  <PlanarViewportCell viewportId="MPR_COR" toolGroupId="MPR_TG" imageIds={imageIds} volumeId={sharedVolumeId} orientation={Enums.OrientationAxis.CORONAL} />
+</div>
+```
+
+- **替代前**：你需要分别维护 `StackViewportPanel.tsx`（486 行）和 `MprViewportPanel.tsx`（353 行）两套逻辑、两套 API。
+- **替代后**：所有平面视图统一收敛到 **1 个 `<PlanarViewportCell />`**，外层只负责决定“摆 1 个格子还是摆 3 个格子”，代码量与维护成本大幅下降。
+
+> [!IMPORTANT]
+> **迁移前的务实提醒**：在把旧版 `MprViewportPanel.tsx` 彻底删掉之前，建议先在 Generic 里实测一遍你依赖的高级工具（尤其是 `CrosshairsTool` 三视图十字定位线联动、斜切与测距标注），确认行为完全符合预期后再下线旧组件。
+
+---
+
+## 3. 新旧代码逐行对照（带详细注释）
 
 ### 场景 A：创建视口并加载 2D 切片
 
@@ -176,7 +252,7 @@ vp.render();
 
 ---
 
-## 3. 本项目的 Generic 模块结构（独立沙盒 + 主阅片器共用）
+## 4. 本项目的 Generic 模块结构（独立沙盒 + 主阅片器共用）
 
 为了既方便独立学习、又能在主阅片器里直接使用，本项目采用了**双入口共用同一套 `src/generic/` 模块**的结构：
 
@@ -198,7 +274,7 @@ dicom-viewer/
 
 ---
 
-## 4. 实战踩坑备忘录（本项目亲测）
+## 5. 实战踩坑备忘录（本项目亲测）
 
 在 `@cornerstonejs/core@5.28.1` + React 18 + Vite 环境下落地 Generic 时，下面这 4 个坑最常见：
 
