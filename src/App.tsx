@@ -202,8 +202,8 @@ export default function App() {
     setSelectedLocalUid(group.seriesUid);
     const series = toActiveSeries(group);
 
-    //多帧单文件/单张切片不支持 Volume/3D，自动切到Stack避免看到空占位
-    if (!group.canBuildVolume) {
+    // 多帧单文件/单张切片不支持 Volume/3D，自动切到 Stack（若当前在 generic 模式则保持）
+    if (!group.canBuildVolume && (layoutMode === 'volume' || layoutMode === '3d')) {
       setLayoutMode('stack');
     }
     activateSeries(series);
@@ -327,8 +327,16 @@ export default function App() {
             resetTick={resetTick}
           />
 
-          {/* 预留的generic界面 */}
-          <GenericViewportPanel visible={layoutMode === 'generic'} />
+          {/* Generic 新一代统一视口（与独立沙盒共用 src/generic/GenericWorkspace） */}
+          <GenericViewportPanel
+            series={activeSeries}
+            volumeId={sharedVolumeId}
+            volumeStatus={volumeStatus}
+            visible={layoutMode === 'generic' && viewStage === 'viewer'}
+            autoVoiRange={autoVoiRange}
+            voiCommand={voiCommand}
+            resetTick={resetTick}
+          />
         </main>
       </div>
 

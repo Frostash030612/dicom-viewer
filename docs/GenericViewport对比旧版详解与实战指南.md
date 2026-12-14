@@ -1,0 +1,218 @@
+# Cornerstone3D v5：`GenericViewport` 对比旧版详解与实战指南
+
+> 本文结合本项目（`@cornerstonejs/core@5.28.1`）的实际代码，系统讲清楚 **Generic Viewport 架构相比旧版（`StackViewport` / `VolumeViewport` / `VolumeViewport3D`）到底“通用”在哪里、核心优势是什么、新旧代码怎么对照写，以及实战中容易踩的坑**。
+
+---
+
+## 1. 先破除误解：Generic 到底“通用”在哪里？
+
+刚接触 `GenericViewport` 时，如果只做“单序列 2D 翻片”，很容易觉得它好像只是把 `setStack()` 换成了 `setDisplaySets()`。  
+实际上，Cornerstone3D 推出 `GenericViewport` 解决的是 **5 个比“换个函数名”更底层的架构问题**：
+
+```mermaid
+flowchart LR
+    subgraph OLD["旧版架构：6 套分裂的视口类"]
+        O1["StackViewport<br/>setStack / setProperties"]
+        O2["VolumeViewport<br/>setVolumes / setProperties"]
+        O3["VolumeViewport3D<br/>setVolumes / setPreset"]
+        O4["Video / WSI / ECG<br/>各自独立实现"]
+    end
+
+    subgraph NEW["GenericViewport 统一内核（*_NEXT 家族）"]
+        DS["逻辑 DisplaySet<br/>(metadataProvider.add)"]
+        GV["GenericViewport 统一基类<br/>PLANAR_NEXT / VOLUME_3D_NEXT / VIDEO_NEXT ..."]
+        RP["内部自动推断 RenderPath<br/>CPU / WebGL2D / VTK 2D / VTK Volume"]
+        ST["两份纯语义状态<br/>ViewState（视角） + Presentation（外观）"]
+        DS --> GV --> RP --> ST
+    end
+```
+
+### 一张表看懂核心区别与优势
+
+| 对比维度 | 旧版视口（`Stack` / `Volume` / `3D`） | 新版 Generic（`PLANAR_NEXT` / `VOLUME_3D_NEXT`） | 实际工程优势 |
+| :--- | :--- | :--- | :--- |
+| **视口类型** | 2D、MPR、3D、视频、病理、心电各自独立成类 | 全部继承同一个 `GenericViewport` 基类 | 生命周期、数据挂载、事件与工具适配高度统一 |
+| **2D ↔ MPR 切换** | 必须销毁 `StackViewport`，换建 `VolumeViewport` | 同一个 `PLANAR_NEXT` 实例内无缝切换 | 减少组件重复，一套 `<PlanarViewportCell />` 通吃所有平面视图 |
+| **渲染路径选择** | 业务层决定走 CPU 还是 GPU、2D 还是 Volume | 视口根据数据形态、切面方向和硬件自动热切换 | 业务代码与底层渲染后端彻底解耦 |
+| **多模态融合 / 分割** | 单图为主，叠加 PET-CT 或分割掩膜需写特例代码 | `setDisplaySets(底图, 叠加图)` 原生有序图层数组 | 单图、融合、分割叠加全部走同一套模型，每个图层独立控窗宽和伪彩 |
+| **相机与状态管理** | 直接读写 VTK Camera 矩阵，不同视口坐标系有差异 | 抽象为纯数据 `ViewState` + `Presentation` | 可序列化保存/恢复阅片状态，跨视口同步器更简单 |
+
+> [!NOTE]
+> **客观边界：什么变了，什么没变？**
+> - **没变的**：底层 DICOM 解析（`dicom-image-loader`）、构建 3D 体数据（`volumeLoader`）、全局共享 `RenderingEngine`、以及交互工具组（`ToolGroupManager`）的写法基本不变。
+> - **交互本质不会强行合一**：2D 平面（`PLANAR_NEXT`）适合滚轮切层、调窗、2D 测距；3D 立体（`VOLUME_3D_NEXT`）适合 360° 球面旋转（`TrackballRotateTool`）与传递函数预设。工程上两者依然各自用独立的 `ToolGroup`。
+
+---
+
+## 2. 新旧代码逐行对照（带详细注释）
+
+### 场景 A：创建视口并加载 2D 切片
+
+#### 旧版写法（`StackViewport`）
+```ts
+// 1. 明确指定 STACK 类型，以后想切 MPR 必须销毁重建
+engine.enableElement({
+  viewportId: 'STACK_VP',
+  type: Enums.ViewportType.STACK,
+  element,
+});
+const vp = engine.getViewport('STACK_VP') as Types.IStackViewport;
+
+// 2. 视口直接吃底层 imageIds，数据与视口强绑定
+await vp.setStack(imageIds, Math.floor(imageIds.length / 2));
+vp.render();
+```
+
+#### 新版 Generic 写法（`PLANAR_NEXT`）
+```ts
+// 1. 统一启用 PLANAR_NEXT（不再锁死在 2D Stack，随时可切 MPR）
+engine.enableElement({
+  viewportId: 'GENERIC_PLANAR_DEMO',
+  type: Enums.ViewportType.PLANAR_NEXT,
+  element,
+  defaultOptions: { background: [0, 0, 0] },
+});
+const vp = engine.getViewport('GENERIC_PLANAR_DEMO') as PlanarViewport;
+
+// 2. 先把数据注册成逻辑 DisplaySet（数据层与视口层解耦）
+const displaySetId = 'ds:GENERIC_PLANAR_DEMO';
+utilities.genericViewportDisplaySetMetadataProvider.add(displaySetId, {
+  imageIds,
+  initialImageIdIndex: Math.floor(imageIds.length / 2),
+  // 不传 volumeId 时，PlanarViewport 自动选择 2D 原始切片路径（无三维重采样，最清晰）
+});
+
+// 3. 统一通过 setDisplaySets 挂载并渲染
+await vp.setDisplaySets({
+  displaySetId,
+  options: { orientation: Enums.OrientationAxis.ACQUISITION },
+});
+vp.render();
+```
+
+---
+
+### 场景 B：同一个视口切到 3D MPR（Axial / Sagittal / Coronal）
+
+#### 旧版写法
+必须新写一套 `ViewportType.ORTHOGRAPHIC` 视口，并改用完全不同的挂载函数 `setVolumesForViewports(engine, [{ volumeId }], [vpId])`。
+
+#### 新版 Generic 写法
+**视口不变、API 不变**，只需在注册 DisplaySet 时多带一个 `volumeId`，并在 `setDisplaySets` 里指定切面方向：
+
+```ts
+// 注册数据时带上 volumeId -> PlanarViewport 自动切换到 3D 体切片 MPR 路径
+utilities.genericViewportDisplaySetMetadataProvider.add(displaySetId, {
+  imageIds,
+  initialImageIdIndex: Math.floor(imageIds.length / 2),
+  volumeId, // 关键：带上共享 volumeId
+});
+
+// 指定切面方向：AXIAL（轴位）/ SAGITTAL（矢状位）/ CORONAL（冠状位）
+await vp.setDisplaySets({
+  displaySetId,
+  options: { orientation: Enums.OrientationAxis.SAGITTAL },
+});
+vp.render();
+
+// 可随时查询底层自动推断出的实际渲染模式：'stack' 或 'volume'
+console.log('当前渲染模式:', vp.getCurrentMode());
+```
+
+---
+
+### 场景 C：调窗、反相、伪彩（`Presentation`）与旋转、翻转、复位（`ViewState`）
+
+#### 旧版写法
+- 调窗/反相用 `vp.setProperties({ voiRange, invert })`（整个视口一套属性，多图层时不好区分）；
+- 旋转/翻转/复位需要手动 `vp.getCamera()` / `vp.setCamera()` / `vp.resetCamera()` + `vp.resetProperties()`。
+
+#### 新版 Generic 写法（清晰拆成「数据外观」和「视口视角」两套纯数据 API）
+```ts
+// 1. Presentation（按 displaySetId 独立控制该图层的显示外观）
+vp.setDisplaySetPresentation(displaySetId, {
+  voiRange: { lower: -150, upper: 250 }, // 窗宽窗位区间
+  invert: false,                         // 是否反相（MONOCHROME1 可设为 true）
+  // colormap: { name: 'hsv' },          // 伪彩（PET/SPECT 常用）
+});
+
+// 2. ViewState（纯声明式修改视角，不用碰 VTK Camera 矩阵）
+vp.updateViewState((prev) => ({
+  rotation: ((prev.rotation ?? 0) + 90) % 360, // 顺时针旋转 90°
+}));
+vp.updateViewState((prev) => ({
+  flipHorizontal: !prev.flipHorizontal,        // 水平翻转
+}));
+
+// 3. 一键复位（视角与外观各归其位）
+vp.resetViewState();                           // 复位缩放、平移、旋转、翻转
+vp.resetDisplaySetPresentation(displaySetId);  // 复位默认窗宽窗位与反相
+vp.render();
+```
+
+---
+
+### 场景 D：多模态融合叠加（Generic 最能拉开差距的场景）
+
+在 PET-CT / SPECT-CT / MR-PET 融合场景下，旧版需要专门处理多 Volume Actor 和透明度映射；而在 Generic 里，**`setDisplaySets` 天生支持传多个数据集**：
+
+```ts
+// 第 1 个自动作为底层（source，如 CT/MR），第 2 个作为叠加层（overlay，如 PET/SPECT）
+await vp.setDisplaySets(
+  { displaySetId: ctDisplaySetId, options: { orientation: Enums.OrientationAxis.AXIAL } },
+  { displaySetId: petDisplaySetId, options: { role: 'overlay' } }
+);
+
+// 两个图层各自独立调窗、独立设透明度和伪彩，互不干扰
+vp.setDisplaySetPresentation(ctDisplaySetId, {
+  voiRange: { lower: -150, upper: 250 },
+});
+vp.setDisplaySetPresentation(petDisplaySetId, {
+  opacity: 0.45,
+  colormap: { name: 'hsv' },
+});
+vp.render();
+```
+
+---
+
+## 3. 本项目的 Generic 模块结构（独立沙盒 + 主阅片器共用）
+
+为了既方便独立学习、又能在主阅片器里直接使用，本项目采用了**双入口共用同一套 `src/generic/` 模块**的结构：
+
+```text
+dicom-viewer/
+├── index.html                           # 主阅片器入口（http://localhost:5173/）
+├── generic-demo.html                    # 独立学习沙盒入口（http://localhost:5173/generic-demo.html）
+└── src/
+    ├── generic/
+    │   ├── PlanarViewportCell.tsx       # 核心：PLANAR_NEXT 视口单元（含 WW/WL 与 Slice 实时 HUD）
+    │   ├── GenericWorkspace.tsx         # 编排：ToolGroup 工具组 + 切面/左键工具栏
+    │   ├── displaySetRegistry.ts        # 可选封装：全局 DisplaySet 元数据注册表
+    │   └── sandbox/
+    │       ├── main.tsx                 # 沙盒 React 入口
+    │       └── GenericSandboxApp.tsx    # 沙盒极简外壳：选本地文件夹 -> 建 Volume -> 渲染工作台
+    └── components/
+        └── GenericViewportPanel.tsx     # 1 行转发：直接复用 src/generic/GenericWorkspace.tsx
+```
+
+---
+
+## 4. 实战踩坑备忘录（本项目亲测）
+
+在 `@cornerstonejs/core@5.28.1` + React 18 + Vite 环境下落地 Generic 时，下面这 4 个坑最常见：
+
+1. **`orientation` 的 TypeScript 窄类型限制**
+   - `PlanarViewport.setDisplaySets` 的 `options.orientation` 只接受 `ACQUISITION | AXIAL | SAGITTAL | CORONAL` 的联合类型，**不能**把参数类型写成宽泛的 `Enums.OrientationAxis`（否则 `tsc` 报 `TS2322`）。
+2. **`ToolGroup.setToolActive` 默认会“追加”按键绑定**
+   - 切换鼠标左键工具（调窗 / 测距 / 缩放 / 平移）前，必须先对这组工具统一调用：
+     ```ts
+     group.setToolPassive(toolName, { removeAllBindings: true });
+     ```
+     否则一旦点过「平移」，`PanTool` 会一直保留左键 `Primary` 绑定，导致后面切「测距 / 缩放」全被平移抢走。
+3. **Vite HMR 热更新导致鼠标全部失效**
+   - 修改父组件触发 HMR 重建 `ToolGroup` 时，新工具组的 `viewportsInfo` 是空的；若子视口没重新调用 `addViewport`，左/中/右键和滚轮会全部失灵。
+   - **解法**：父组件维护递增的 `toolGroupTick` 传给子组件，子组件监听 `toolGroupTick` 自动重新绑定 `addViewport(viewportId, SHARED_ENGINE_ID)`。
+4. **React 严格模式与组件卸载清理**
+   - 异步 `setDisplaySets` 前后必须用 `let cancelled = false` 防止旧请求晚回来覆盖新切面；
+   - `useEffect` 的 cleanup 里务必依次清理：`removeEventListener` → `genericViewportDisplaySetMetadataProvider.remove(displaySetId)` → `toolGroup.removeViewports` → `engine.disableElement(viewportId)`。

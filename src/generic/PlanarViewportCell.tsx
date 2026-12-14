@@ -1,0 +1,310 @@
+/**
+ * 文件说明：Generic 通用平面视口单元组件（src/generic/PlanarViewportCell.tsx）
+ *
+ * 【学习要点：Cornerstone3D v5 的 PLANAR_NEXT 核心 5 步】
+ * 1. enableElement({ viewportId, type: ViewportType.PLANAR_NEXT, element }) —— 创建新一代平面视口
+ * 2. toolGroup.addViewport(viewportId, engineId) —— 绑定交互工具（调窗/切层/缩放/平移/测距）
+ * 3. genericViewportDisplaySetMetadataProvider.add(displaySetId, data) —— 注册逻辑数据集
+ * 4. await viewport.setDisplaySets({ displaySetId, options: { orientation } }) —— 挂载数据并自动推断 2D/3D 路径
+ * 5. viewport.render() —— 触发渲染
+ *
+ * 与旧版区别：不需要区分 StackViewport 和 VolumeViewport，同一个 PLANAR_NEXT 组件
+ * 既能渲染 2D 原始切片栈（不传 volumeId），也能渲染 3D MPR 切面（传入 volumeId + 切面方向）。
+ */
+import { useEffect, useRef, useState } from 'react';
+import { Enums, utilities, type PlanarViewport } from '@cornerstonejs/core';
+import { ToolGroupManager } from '@cornerstonejs/tools';
+import { initCornerstone } from '../services/cornerstoneInit';
+import {
+  SHARED_ENGINE_ID,
+  getSharedRenderingEngine,
+  resizeSharedRenderingEngine,
+} from '../services/engineManager';
+
+// PLANAR_NEXT 的 setDisplaySets 只接受这 4 个切面枚举（不能写成宽泛的 Enums.OrientationAxis，否则 TS 报错）
+export type SupportedPlanarAxis =
+  | Enums.OrientationAxis.ACQUISITION
+  | Enums.OrientationAxis.AXIAL
+  | Enums.OrientationAxis.SAGITTAL
+  | Enums.OrientationAxis.CORONAL;
+
+export interface PlanarViewportCellProps {
+  /** 当前视口在全局共享 RenderingEngine 中的唯一 ID */
+  viewportId: string;
+  /** 要绑定的 ToolGroup ID（由父组件提前创建好） */
+  toolGroupId?: string;
+  /** 工具组重建版本号（防止 HMR 热更新或重建 ToolGroup 后视口脱离工具组导致鼠标失效） */
+  toolGroupTick?: number;
+  /** 当前序列的 DICOM 切片 imageId 数组 */
+  imageIds: string[];
+  /** 3D 体数据 ID：为 null/undefined 时走 2D 原始切片路径；有值且切面为 MPR 时走 3D 体切片路径 */
+  volumeId?: string | null;
+  /** 切面方向：ACQUISITION（原始采集面）/ AXIAL / SAGITTAL / CORONAL */
+  orientation?: SupportedPlanarAxis;
+  /** 当前视口是否可见（用于主阅片器切换 Tab 后触发画布尺寸重算） */
+  visible?: boolean;
+  /** 外部复位版本号（递增时触发视角与窗宽窗位一键复位） */
+  resetTick?: number;
+}
+
+export function PlanarViewportCell({
+  viewportId,
+  toolGroupId,
+  toolGroupTick = 0,
+  imageIds,
+  volumeId,
+  orientation = Enums.OrientationAxis.ACQUISITION,
+  visible = true,
+  resetTick = 0,
+}: PlanarViewportCellProps) {
+  // 供 Cornerstone3D 挂载 WebGL Canvas 的真实 DOM 容器
+  const elRef = useRef<HTMLDivElement | null>(null);
+
+  // 右下角实时 HUD 状态：窗宽/窗位（WW/WL）、当前切片序号、底层实际渲染模式（stack/volume）
+  const [voiText, setVoiText] = useState<string>('');
+  const [sliceText, setSliceText] = useState<string>('');
+  const [renderMode, setRenderMode] = useState<string>('');
+
+  // 辅助函数：把 Cornerstone 的 { lower, upper } 区间换算成临床常用的 WW（窗宽）/ WL（窗位）文字
+  function formatVoiRange(range?: { lower: number; upper: number }): string {
+    if (!range) return '';
+    const { windowWidth, windowCenter } = utilities.windowLevel.toWindowLevel(
+      range.lower,
+      range.upper
+    );
+    if (!Number.isFinite(windowWidth) || !Number.isFinite(windowCenter)) return '';
+    return `WW: ${Math.round(windowWidth)} / WL: ${Math.round(windowCenter)}`;
+  }
+
+  // Effect 1（核心）：创建 PLANAR_NEXT 视口 -> 绑定工具组 -> 注册 DisplaySet -> 挂载并渲染
+  useEffect(() => {
+    const element = elRef.current;
+    if (!element || !imageIds.length) return;
+
+    // 防止 React 严格模式二次挂载或快速切切面时，旧的异步回调晚回来覆盖新画面
+    let cancelled = false;
+    const displaySetId = `ds:${viewportId}`;
+
+    // 实时监听调窗事件（左键拖动 WindowLevelTool 时会高频触发 VOI_MODIFIED）
+    const handleVoiModified = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ range?: { lower: number; upper: number } }>).detail;
+      const text = formatVoiRange(detail?.range);
+      if (text) setVoiText(text);
+    };
+
+    // 实时监听渲染完成事件（滚轮切层后会触发 IMAGE_RENDERED，用于刷新右下角 Slice 序号）
+    const handleImageRendered = () => {
+      const vp = getSharedRenderingEngine().getViewport(viewportId) as
+        | PlanarViewport
+        | undefined;
+      if (!vp) return;
+      try {
+        const total = vp.getImageIds()?.length ?? 0;
+        const idx = vp.getCurrentImageIdIndex();
+        if (total > 0 && idx >= 0) {
+          setSliceText(`Slice: ${idx + 1} / ${total}`);
+        }
+      } catch {
+        // 忽略刚初始化时索引未就绪的瞬间
+      }
+    };
+
+    element.addEventListener(Enums.Events.VOI_MODIFIED, handleVoiModified);
+    element.addEventListener(Enums.Events.IMAGE_RENDERED, handleImageRendered);
+
+    async function run() {
+      // 确保 Cornerstone3D 核心与工具库全局初始化完成
+      await initCornerstone();
+      if (cancelled) return;
+
+      const engine = getSharedRenderingEngine();
+
+      // 【步骤 1】在全局共享 RenderingEngine 上启用 PLANAR_NEXT 视口
+      engine.enableElement({
+        viewportId,
+        type: Enums.ViewportType.PLANAR_NEXT,
+        element: element!,
+        defaultOptions: { background: [0, 0, 0] as [number, number, number] },
+      });
+
+      // 【步骤 2】把当前视口加入父组件建好的 ToolGroup，从而获得滚轮切层/调窗/缩放/平移/测距能力
+      if (toolGroupId) {
+        try {
+          ToolGroupManager.getToolGroup(toolGroupId)?.addViewport(
+            viewportId,
+            SHARED_ENGINE_ID
+          );
+        } catch {
+          // 忽略重复绑定
+        }
+      }
+
+      const vp = engine.getViewport(viewportId) as PlanarViewport;
+
+      // 【步骤 3】向全局 DisplaySet 元数据表注册逻辑数据集
+      // - 不带 volumeId：PlanarViewport 自动走 2D 原始切片路径（无重采样，最清晰）
+      // - 带 volumeId 且切面为 AXIAL/SAGITTAL/CORONAL：自动走 3D 体切片 MPR 路径
+      utilities.genericViewportDisplaySetMetadataProvider.add(displaySetId, {
+        imageIds,
+        initialImageIdIndex: Math.floor(imageIds.length / 2),
+        ...(volumeId ? { volumeId } : {}),
+      });
+
+      // 【步骤 4】统一挂载数据集（取代旧版 StackViewport.setStack 与 VolumeViewport.setVolumes）
+      await vp.setDisplaySets({ displaySetId, options: { orientation } });
+      if (cancelled) return;
+
+      // 【步骤 5】触发 WebGL 渲染
+      vp.render();
+
+      // 首次挂载完成后，主动读取一次初始 WW/WL、切片序号与底层渲染模式，立即展示在角标上
+      try {
+        setRenderMode(vp.getCurrentMode());
+        const initialRange =
+          vp.getDisplaySetPresentation(displaySetId)?.voiRange ??
+          vp.getDefaultVOIRange(displaySetId);
+        const text = formatVoiRange(initialRange);
+        if (text) setVoiText(text);
+        handleImageRendered();
+      } catch {
+        // 忽略读取异常
+      }
+    }
+
+    void run();
+
+    // 清理函数：切换序列/切面或卸载组件时，依次解绑事件、注销元数据、移出工具组并销毁视口
+    return () => {
+      cancelled = true;
+      element.removeEventListener(Enums.Events.VOI_MODIFIED, handleVoiModified);
+      element.removeEventListener(Enums.Events.IMAGE_RENDERED, handleImageRendered);
+      utilities.genericViewportDisplaySetMetadataProvider.remove(displaySetId);
+      if (toolGroupId) {
+        try {
+          ToolGroupManager.getToolGroup(toolGroupId)?.removeViewports(
+            SHARED_ENGINE_ID,
+            viewportId
+          );
+        } catch {
+          // 忽略解绑异常
+        }
+      }
+      try {
+        getSharedRenderingEngine().disableElement(viewportId);
+      } catch {
+        // 忽略重复销毁
+      }
+    };
+  }, [viewportId, toolGroupId, imageIds, volumeId, orientation]);
+
+  // Effect 2：工具组重建（例如 Vite HMR 热更新）时重新绑定当前视口，避免鼠标左/中/右键与滚轮脱离工具组
+  useEffect(() => {
+    if (!toolGroupId || !toolGroupTick) return;
+    const engine = getSharedRenderingEngine();
+    if (!engine.getViewport(viewportId)) return;
+    try {
+      ToolGroupManager.getToolGroup(toolGroupId)?.addViewport(
+        viewportId,
+        SHARED_ENGINE_ID
+      );
+    } catch {
+      // 忽略重复绑定
+    }
+  }, [viewportId, toolGroupId, toolGroupTick]);
+
+  // Effect 3：响应顶部「全部复位」指令，通过 Generic 原生 API 一键恢复视角（缩放/平移/旋转）与默认窗宽窗位
+  useEffect(() => {
+    if (!resetTick) return;
+    const vp = getSharedRenderingEngine().getViewport(viewportId) as
+      | PlanarViewport
+      | undefined;
+    if (!vp) return;
+
+    const displaySetId = `ds:${viewportId}`;
+    try {
+      vp.resetViewState();
+      vp.resetDisplaySetPresentation(displaySetId);
+      vp.render();
+
+      const resetRange =
+        vp.getDisplaySetPresentation(displaySetId)?.voiRange ??
+        vp.getDefaultVOIRange(displaySetId);
+      const text = formatVoiRange(resetRange);
+      if (text) setVoiText(text);
+    } catch {
+      // 忽略未挂载完成时的复位异常
+    }
+  }, [resetTick, viewportId]);
+
+  // Effect 4：当主阅片器从其他 Tab 切回 Generic（visible 由 false -> true）时，重算画布尺寸防黑屏
+  useEffect(() => {
+    if (!visible) return;
+    const raf = requestAnimationFrame(() => {
+      resizeSharedRenderingEngine();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [visible]);
+
+  return (
+    <div
+      style={{
+        position: 'relative',
+        width: '100%',
+        height: '100%',
+        background: '#000',
+        borderRadius: 6,
+        overflow: 'hidden',
+      }}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      {/* Cornerstone3D 渲染画布容器 */}
+      <div ref={elRef} style={{ width: '100%', height: '100%' }} />
+
+      {/* 左上角：显示当前底层自动推断出的渲染路径（stack 或 volume） */}
+      {renderMode && (
+        <div
+          style={{
+            position: 'absolute',
+            top: 8,
+            left: 10,
+            padding: '2px 8px',
+            borderRadius: 4,
+            background: 'rgba(15, 23, 42, 0.78)',
+            border: '1px solid #38bdf8',
+            color: '#7dd3fc',
+            fontSize: 11.5,
+            fontWeight: 600,
+            pointerEvents: 'none',
+          }}
+        >
+          PLANAR_NEXT · {renderMode}
+        </div>
+      )}
+
+      {/* 右下角：实时显示切片序号与调窗数值（WW / WL） */}
+      {(sliceText || voiText) && (
+        <div
+          style={{
+            position: 'absolute',
+            right: 12,
+            bottom: 10,
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'flex-end',
+            gap: 3,
+            padding: '4px 8px',
+            borderRadius: 6,
+            background: 'rgba(15, 23, 42, 0.68)',
+            color: '#e2e8f0',
+            fontSize: 12,
+            fontVariantNumeric: 'tabular-nums',
+            pointerEvents: 'none',
+          }}
+        >
+          {sliceText && <div>{sliceText}</div>}
+          {voiText && <div style={{ color: '#7dd3fc', fontWeight: 600 }}>{voiText}</div>}
+        </div>
+      )}
+    </div>
+  );
+}
