@@ -4,10 +4,14 @@
  * 【组件职责】
  * 1. 同时服务两个入口：独立学习沙盒（generic-demo.html）与主阅片器的「Generic」标签页；
  * 2. 管理 Generic 专属的交互工具组（GENERIC_PLANAR_TOOL_GROUP），与旧版 Stack/Volume 工具组完全隔离；
- * 3. 提供顶部工具栏（切面切换 + 左键工具切换），并驱动下方的 <PlanarViewportCell />。
+ * 3. 完整复现旧版 StackViewportPanel 的全部 2D 交互能力：
+ *    - 滚轮与底部滑块双向同步切层
+ *    - 左键工具切换（调窗 / 测距 / 缩放 / 平移）+ 清空测距 + 键盘 Delete 删单条测距
+ *    - CT 模态专属窗宽预设（肺窗 / 纵隔窗 / 骨窗）
+ *    - 同时支持在同一视口内直接切换到 Axial / Sagittal / Coronal 3D MPR 切面
  */
 import { useEffect, useState } from 'react';
-import { Enums } from '@cornerstonejs/core';
+import { Enums, utilities as csUtilities, type PlanarViewport } from '@cornerstonejs/core';
 import {
   Enums as ToolEnums,
   ToolGroupManager,
@@ -16,12 +20,15 @@ import {
   ZoomTool,
   StackScrollTool,
   LengthTool,
+  annotation,
 } from '@cornerstonejs/tools';
 import { initCornerstone } from '../services/cornerstoneInit';
+import { getSharedRenderingEngine } from '../services/engineManager';
 import type { ActiveSeries, LeftTool, VoiCommand, VoiRangeValue } from '../types/viewer';
 import { PlanarViewportCell, type SupportedPlanarAxis } from './PlanarViewportCell';
 
-// Generic 视口专属工具组 ID（避免与旧版 STACK_TOOL_GROUP / VOLUME_TOOL_GROUP 冲突）
+// Generic 视口 ID 与专属工具组 ID（避免与旧版 STACK_TOOL_GROUP / VOLUME_TOOL_GROUP 冲突）
+const GENERIC_VIEWPORT_ID = 'GENERIC_PLANAR_DEMO';
 const GENERIC_TOOL_GROUP_ID = 'GENERIC_PLANAR_TOOL_GROUP';
 
 // 顶部左键工具按钮 -> Cornerstone3D Tools 内部工具名映射表
@@ -41,10 +48,14 @@ export interface GenericWorkspaceProps {
   volumeStatus: string;
   /** 当前工作台是否处于可见状态 */
   visible: boolean;
-  /** 预留给后续接入自动窗宽与顶部窗宽预设指令 */
+  /** 自动兜底窗宽范围（来自 App 层的共享计算结果） */
   autoVoiRange?: VoiRangeValue;
+  /** 外部（顶部工具栏）触发的窗宽预设指令 */
   voiCommand: VoiCommand | null;
+  /** 顶部「全部复位」递增版本号 */
   resetTick: number;
+  /** 可选回调：将实时 WW/WL 上报给主阅片器顶部全局状态栏 */
+  onVoiTextChange?: (text: string) => void;
 }
 
 // 顶部 4 个切面切换按钮配置
@@ -64,7 +75,10 @@ export function GenericWorkspace({
   volumeId,
   volumeStatus,
   visible,
+  autoVoiRange,
+  voiCommand,
   resetTick,
+  onVoiTextChange,
 }: GenericWorkspaceProps) {
   // 工具组版本号（>0 表示已就绪；每次重建递增，确保 HMR 热更新后子视口自动重新绑定工具组）
   const [toolGroupTick, setToolGroupTick] = useState(0);
@@ -72,6 +86,17 @@ export function GenericWorkspace({
   const [axis, setAxis] = useState<SupportedPlanarAxis>(Enums.OrientationAxis.ACQUISITION);
   // 当前选中的鼠标左键交互工具（默认调窗）
   const [leftTool, setLeftTool] = useState<LeftTool>('WindowLevel');
+  // 底部切层滑块状态（与 PlanarViewportCell 滚轮切层双向同步）
+  const [currentSlice, setCurrentSlice] = useState(0);
+  const [totalSlices, setTotalSlices] = useState(0);
+  // Generic 内部 CT 窗宽预设命令（独立沙盒无顶部全局栏时也能直接点肺窗/纵隔窗/骨窗）
+  const [localVoiCmd, setLocalVoiCmd] = useState<VoiCommand | null>(null);
+
+  // 合并外部（顶部栏）与内部（Generic 工具栏）的窗宽预设命令，取 tick 更新的一条
+  const effectiveVoiCommand =
+    localVoiCmd && (!voiCommand || localVoiCmd.tick >= voiCommand.tick)
+      ? localVoiCmd
+      : voiCommand;
 
   // Effect 1：创建 Generic 专属 ToolGroup，并注册所有交互工具与默认鼠标按键绑定
   useEffect(() => {
@@ -153,6 +178,84 @@ export function GenericWorkspace({
     group.setToolActive(ZoomTool.toolName, { bindings: zoomBindings });
   }, [toolGroupTick, leftTool]);
 
+  // Effect 3：键盘 Delete / Backspace 删除当前选中的单条测距线（复现旧版 StackViewportPanel 交互）
+  useEffect(() => {
+    if (!visible) return;
+    const onKeyDown = (evt: KeyboardEvent) => {
+      if (evt.key !== 'Delete' && evt.key !== 'Backspace') return;
+      const tag = (evt.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      const selectedUids = annotation.selection.getAnnotationsSelected();
+      if (!selectedUids.length) return;
+
+      let removed = false;
+      for (const uid of selectedUids) {
+        const ann = annotation.state.getAnnotation(uid);
+        if (ann?.metadata?.toolName === LengthTool.toolName) {
+          annotation.state.removeAnnotation(uid);
+          removed = true;
+        }
+      }
+      if (removed) {
+        evt.preventDefault();
+        try {
+          getSharedRenderingEngine().getViewport(GENERIC_VIEWPORT_ID)?.render();
+        } catch {
+          // 忽略渲染异常
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [visible]);
+
+  // 切到空序列时重置底部滑块状态
+  useEffect(() => {
+    if (!series) {
+      setCurrentSlice(0);
+      setTotalSlices(0);
+    }
+  }, [series]);
+
+  // 一键清空全部测距线（只删除 LengthTool 标注，不影响 MPR 十字定位线）
+  function handleClearLengthAnnotations() {
+    for (const ann of annotation.state.getAllAnnotations()) {
+      if (ann.metadata?.toolName === LengthTool.toolName && ann.annotationUID) {
+        annotation.state.removeAnnotation(ann.annotationUID);
+      }
+    }
+    try {
+      getSharedRenderingEngine().getViewport(GENERIC_VIEWPORT_ID)?.render();
+    } catch {
+      // 忽略渲染异常
+    }
+  }
+
+  // 点击 CT 肺窗 / 纵隔窗 / 骨窗快捷预设，生成递增 tick 命令下发给 PlanarViewportCell
+  function handleApplyCtPreset(ww: number, wl: number) {
+    const range = csUtilities.windowLevel.toLowHighRange(ww, wl);
+    setLocalVoiCmd((prev) => ({
+      range,
+      tick: Math.max(prev?.tick ?? 0, voiCommand?.tick ?? 0) + 1,
+    }));
+  }
+
+  // 拖动底部滑块跳转切片（PlanarViewport 原生支持 setImageIdIndex）
+  async function handleSliceSliderChange(index: number) {
+    setCurrentSlice(index);
+    const vp = getSharedRenderingEngine().getViewport(GENERIC_VIEWPORT_ID) as
+      | PlanarViewport
+      | undefined;
+    if (!vp) return;
+    try {
+      await vp.setImageIdIndex(index);
+    } catch {
+      // 忽略越界或未就绪异常
+    }
+  }
+
   // 安全回退：若当前序列不支持或尚未建好 3D Volume，自动回到 2D 原始切片，避免引用空 volumeId
   const activeAxis: SupportedPlanarAxis =
     axis !== Enums.OrientationAxis.ACQUISITION && !volumeId
@@ -172,7 +275,7 @@ export function GenericWorkspace({
         zIndex: visible ? 2 : 0,
       }}
     >
-      {/* 顶部控制栏：左侧切换切面，右侧切换左键交互工具 */}
+      {/* 顶部控制栏：左侧切换切面，右侧切换左键工具、清空测距及 CT 窗宽预设 */}
       <div
         style={{
           display: 'flex',
@@ -242,6 +345,49 @@ export function GenericWorkspace({
               </button>
             );
           })}
+
+          {/* 一键清空测距标注（同时支持点选单条测距线后按 Delete 删除） */}
+          <button
+            onClick={handleClearLengthAnnotations}
+            title="清空全部测距线（点选单条按 Delete 可单独删除）"
+            style={{
+              padding: '4px 9px',
+              borderRadius: 6,
+              border: '1px solid #7f1d1d',
+              background: '#450a0a',
+              color: '#fecaca',
+              fontSize: 12,
+              cursor: 'pointer',
+            }}
+          >
+            清空测距
+          </button>
+
+          {/* 肺窗 / 纵隔窗 / 骨窗仅在 CT 模态下显示（MR / PET 无统一 HU 刻度） */}
+          {series?.modality === 'CT' && (
+            <>
+              <span style={{ color: '#475569' }}>|</span>
+              <button
+                onClick={() => handleApplyCtPreset(1500, -600)}
+                style={{ padding: '4px 8px', borderRadius: 6, border: '1px solid #334155', background: '#1e293b', color: '#f8fafc', fontSize: 12, cursor: 'pointer' }}
+              >
+                肺窗
+              </button>
+              <button
+                onClick={() => handleApplyCtPreset(400, 40)}
+                style={{ padding: '4px 8px', borderRadius: 6, border: '1px solid #334155', background: '#1e293b', color: '#f8fafc', fontSize: 12, cursor: 'pointer' }}
+              >
+                纵隔窗
+              </button>
+              <button
+                onClick={() => handleApplyCtPreset(2000, 400)}
+                style={{ padding: '4px 8px', borderRadius: 6, border: '1px solid #334155', background: '#1e293b', color: '#f8fafc', fontSize: 12, cursor: 'pointer' }}
+              >
+                骨窗
+              </button>
+            </>
+          )}
+
           <span style={{ fontSize: 11.5, color: '#64748b', marginLeft: 4 }}>
             滚轮切层 · 右键缩放 · 中键平移
           </span>
@@ -269,7 +415,7 @@ export function GenericWorkspace({
           </div>
         ) : !toolGroupTick ? null : (
           <PlanarViewportCell
-            viewportId="GENERIC_PLANAR_DEMO"
+            viewportId={GENERIC_VIEWPORT_ID}
             toolGroupId={GENERIC_TOOL_GROUP_ID}
             toolGroupTick={toolGroupTick}
             imageIds={series.imageIds}
@@ -278,9 +424,46 @@ export function GenericWorkspace({
             orientation={activeAxis}
             visible={visible}
             resetTick={resetTick}
+            defaultWW={series.defaultWW}
+            defaultWL={series.defaultWL}
+            slope={series.slope}
+            intercept={series.intercept}
+            photometric={series.photometric}
+            autoVoiRange={autoVoiRange}
+            voiCommand={effectiveVoiCommand}
+            onSliceChange={(idx, total) => {
+              setCurrentSlice(idx);
+              setTotalSlices(total);
+            }}
+            onVoiTextChange={onVoiTextChange}
           />
         )}
       </div>
+
+      {/* 底部切层滑块（与滚轮切层双向同步，仅多层序列显示） */}
+      {totalSlices > 1 && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            padding: '2px 4px',
+            flexShrink: 0,
+          }}
+        >
+          <span style={{ fontSize: 12, color: '#cbd5e1', minWidth: 84 }}>
+            切片 {Math.min(currentSlice, totalSlices - 1) + 1} / {totalSlices}
+          </span>
+          <input
+            type="range"
+            min={0}
+            max={totalSlices - 1}
+            value={Math.min(currentSlice, totalSlices - 1)}
+            onChange={(e) => void handleSliceSliderChange(Number(e.target.value))}
+            style={{ flex: 1, cursor: 'pointer' }}
+          />
+        </div>
+      )}
     </div>
   );
 }

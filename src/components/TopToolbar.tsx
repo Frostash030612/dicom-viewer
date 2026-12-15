@@ -118,7 +118,7 @@ export function TopToolbar({
 
       {/* 右侧：在 Volume 视图查看 CT 时提供快捷窗宽预设 + 全局复位 */}
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-        {activeModality === 'CT' && layoutMode === 'volume' && (
+        {activeModality === 'CT' && (layoutMode === 'volume' || layoutMode === 'generic') && (
           <>
             <button onClick={() => onApplyWindowPreset(1500, -600)} style={{ padding: '5px 9px', borderRadius: 6, border: '1px solid #334155', background: '#1e293b', color: '#f8fafc', fontSize: 12, cursor: 'pointer' }}>肺窗</button>
             <button onClick={() => onApplyWindowPreset(400, 40)} style={{ padding: '5px 9px', borderRadius: 6, border: '1px solid #334155', background: '#1e293b', color: '#f8fafc', fontSize: 12, cursor: 'pointer' }}>纵隔窗</button>

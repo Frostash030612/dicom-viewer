@@ -6,13 +6,14 @@
  * 2. toolGroup.addViewport(viewportId, engineId) —— 绑定交互工具（调窗/切层/缩放/平移/测距）
  * 3. genericViewportDisplaySetMetadataProvider.add(displaySetId, data) —— 注册逻辑数据集
  * 4. await viewport.setDisplaySets({ displaySetId, options: { orientation } }) —— 挂载数据并自动推断 2D/3D 路径
- * 5. viewport.render() —— 触发渲染
+ * 5. viewport.setDisplaySetPresentation(...) + viewport.render() —— 声明式设置窗宽/反相并渲染
  *
  * 与旧版区别：不需要区分 StackViewport 和 VolumeViewport，同一个 PLANAR_NEXT 组件
- * 既能渲染 2D 原始切片栈（不传 volumeId），也能渲染 3D MPR 切面（传入 volumeId + 切面方向）。
+ * 既能渲染 2D 原始切片栈（不传 volumeId），也能渲染 3D MPR 切面（传入 volumeId + 切面方向），
+ * 并完整复现旧版 StackViewportPanel 的自动兜底窗宽、MONOCHROME1 反相、CT 预设、滑块同步与容器自适应。
  */
 import { useEffect, useRef, useState } from 'react';
-import { Enums, utilities, type PlanarViewport } from '@cornerstonejs/core';
+import { Enums, imageLoader, utilities, type PlanarViewport } from '@cornerstonejs/core';
 import { ToolGroupManager } from '@cornerstonejs/tools';
 import { initCornerstone } from '../services/cornerstoneInit';
 import {
@@ -20,6 +21,7 @@ import {
   getSharedRenderingEngine,
   resizeSharedRenderingEngine,
 } from '../services/engineManager';
+import type { VoiCommand, VoiRangeValue } from '../types/viewer';
 
 // PLANAR_NEXT 的 setDisplaySets 只接受这 4 个切面枚举（不能写成宽泛的 Enums.OrientationAxis，否则 TS 报错）
 export type SupportedPlanarAxis =
@@ -45,6 +47,22 @@ export interface PlanarViewportCellProps {
   visible?: boolean;
   /** 外部复位版本号（递增时触发视角与窗宽窗位一键复位） */
   resetTick?: number;
+  /** DICOM 头部自带默认窗宽 / 窗位（缺少时自动按首帧像素范围兜底） */
+  defaultWW?: number;
+  defaultWL?: number;
+  /** DICOM 像素斜率与截距（用于无默认 WW/WL 时换算真实像素值范围，如 FDG PET） */
+  slope?: number;
+  intercept?: number;
+  /** 光度解释：若为 MONOCHROME1 则自动反相显示 */
+  photometric?: string;
+  /** 外部传入的自动兜底窗宽范围 */
+  autoVoiRange?: VoiRangeValue;
+  /** 外部触发的窗宽窗位预设命令（如 CT 肺窗 / 纵隔窗 / 骨窗） */
+  voiCommand?: VoiCommand | null;
+  /** 切层变化回调：将当前层索引与总层数同步给父组件底部滑块 */
+  onSliceChange?: (current: number, total: number) => void;
+  /** 调窗文字回调：将 WW / WL 文本同步给顶部全局导航栏 */
+  onVoiTextChange?: (text: string) => void;
 }
 
 export function PlanarViewportCell({
@@ -56,9 +74,24 @@ export function PlanarViewportCell({
   orientation = Enums.OrientationAxis.ACQUISITION,
   visible = true,
   resetTick = 0,
+  defaultWW,
+  defaultWL,
+  slope,
+  intercept,
+  photometric,
+  autoVoiRange,
+  voiCommand,
+  onSliceChange,
+  onVoiTextChange,
 }: PlanarViewportCellProps) {
   // 供 Cornerstone3D 挂载 WebGL Canvas 的真实 DOM 容器
   const elRef = useRef<HTMLDivElement | null>(null);
+
+  // 用 Ref 持有最新回调，避免回调引用变化触发 Effect 1 反复销毁重建 WebGL 视口
+  const onSliceChangeRef = useRef(onSliceChange);
+  const onVoiTextChangeRef = useRef(onVoiTextChange);
+  onSliceChangeRef.current = onSliceChange;
+  onVoiTextChangeRef.current = onVoiTextChange;
 
   // 右下角实时 HUD 状态：窗宽/窗位（WW/WL）、当前切片序号、底层实际渲染模式（stack/volume）
   const [voiText, setVoiText] = useState<string>('');
@@ -76,7 +109,7 @@ export function PlanarViewportCell({
     return `WW: ${Math.round(windowWidth)} / WL: ${Math.round(windowCenter)}`;
   }
 
-  // Effect 1（核心）：创建 PLANAR_NEXT 视口 -> 绑定工具组 -> 注册 DisplaySet -> 挂载并渲染
+  // Effect 1（核心）：创建 PLANAR_NEXT 视口 -> 绑定工具组 -> 注册 DisplaySet -> 挂载并应用初始窗宽/反相
   useEffect(() => {
     const element = elRef.current;
     if (!element || !imageIds.length) return;
@@ -85,24 +118,30 @@ export function PlanarViewportCell({
     let cancelled = false;
     const displaySetId = `ds:${viewportId}`;
 
-    // 实时监听调窗事件（左键拖动 WindowLevelTool 时会高频触发 VOI_MODIFIED）
+    // 实时监听调窗事件（左键拖动 WindowLevelTool 时高频触发 VOI_MODIFIED）
     const handleVoiModified = (evt: Event) => {
-      const detail = (evt as CustomEvent<{ range?: { lower: number; upper: number } }>).detail;
+      const detail = (evt as CustomEvent<{ range?: VoiRangeValue }>).detail;
       const text = formatVoiRange(detail?.range);
-      if (text) setVoiText(text);
+      if (text) {
+        setVoiText(text);
+        onVoiTextChangeRef.current?.(text); // 同步给顶部全局栏
+      }
     };
 
-    // 实时监听渲染完成事件（滚轮切层后会触发 IMAGE_RENDERED，用于刷新右下角 Slice 序号）
+    // 实时监听渲染完成事件（滚轮切层或滑块跳层后会触发 IMAGE_RENDERED，用于刷新 Slice 序号与滑块）
     const handleImageRendered = () => {
       const vp = getSharedRenderingEngine().getViewport(viewportId) as
         | PlanarViewport
         | undefined;
       if (!vp) return;
       try {
-        const total = vp.getImageIds()?.length ?? 0;
-        const idx = vp.getCurrentImageIdIndex();
+        // 关键：在 MPR（Sagittal/Coronal）切面下，getImageIds().length 仍是原始层数（如 29），
+        // 必须用 getNumberOfSlices() 和 getSliceIndex() 才能拿到当前切面方向真实的重建总层数（如 520/640）
+        const total = vp.getNumberOfSlices();
+        const idx = vp.getSliceIndex();
         if (total > 0 && idx >= 0) {
           setSliceText(`Slice: ${idx + 1} / ${total}`);
+          onSliceChangeRef.current?.(idx, total); // 反向同步父组件底部滑块
         }
       } catch {
         // 忽略刚初始化时索引未就绪的瞬间
@@ -154,6 +193,33 @@ export function PlanarViewportCell({
       await vp.setDisplaySets({ displaySetId, options: { orientation } });
       if (cancelled) return;
 
+      // 【步骤 4.5】复现旧版 StackViewportPanel 的自动兜底窗宽（适配缺默认 WW/WL 的 PET）与 MONOCHROME1 自动反相
+      let fallbackRange: VoiRangeValue | undefined = autoVoiRange;
+      if (!fallbackRange && defaultWW && defaultWL !== undefined) {
+        fallbackRange = utilities.windowLevel.toLowHighRange(defaultWW, defaultWL);
+      } else if (!fallbackRange) {
+        try {
+          const img = await imageLoader.loadAndCacheImage(imageIds[0]);
+          if (cancelled) return;
+          if (Number.isFinite(img.minPixelValue) && Number.isFinite(img.maxPixelValue)) {
+            const lower = img.minPixelValue * (slope ?? 1) + (intercept ?? 0);
+            const upper = img.maxPixelValue * (slope ?? 1) + (intercept ?? 0);
+            if (upper > lower) fallbackRange = { lower, upper };
+          }
+        } catch {
+          // 忽略首帧像素范围读取失败，交由 Cornerstone 默认窗宽处理
+        }
+      }
+
+      const initPresentation: { voiRange?: VoiRangeValue; invert?: boolean } = {};
+      if (fallbackRange) initPresentation.voiRange = fallbackRange;
+      if (photometric === 'MONOCHROME1') initPresentation.invert = true;
+
+      if (initPresentation.voiRange || initPresentation.invert) {
+        // Generic 用声明式 setDisplaySetPresentation 替代旧版 vp.setProperties
+        vp.setDisplaySetPresentation(displaySetId, initPresentation);
+      }
+
       // 【步骤 5】触发 WebGL 渲染
       vp.render();
 
@@ -164,7 +230,10 @@ export function PlanarViewportCell({
           vp.getDisplaySetPresentation(displaySetId)?.voiRange ??
           vp.getDefaultVOIRange(displaySetId);
         const text = formatVoiRange(initialRange);
-        if (text) setVoiText(text);
+        if (text) {
+          setVoiText(text);
+          onVoiTextChangeRef.current?.(text);
+        }
         handleImageRendered();
       } catch {
         // 忽略读取异常
@@ -195,6 +264,7 @@ export function PlanarViewportCell({
         // 忽略重复销毁
       }
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [viewportId, toolGroupId, imageIds, volumeId, orientation]);
 
   // Effect 2：工具组重建（例如 Vite HMR 热更新）时重新绑定当前视口，避免鼠标左/中/右键与滚轮脱离工具组
@@ -212,7 +282,29 @@ export function PlanarViewportCell({
     }
   }, [viewportId, toolGroupId, toolGroupTick]);
 
-  // Effect 3：响应顶部「全部复位」指令，通过 Generic 原生 API 一键恢复视角（缩放/平移/旋转）与默认窗宽窗位
+  // Effect 3：响应 CT 肺窗 / 纵隔窗 / 骨窗预设命令（通过 setDisplaySetPresentation 下发 voiRange）
+  useEffect(() => {
+    if (!voiCommand) return;
+    const vp = getSharedRenderingEngine().getViewport(viewportId) as
+      | PlanarViewport
+      | undefined;
+    if (!vp) return;
+
+    const displaySetId = `ds:${viewportId}`;
+    try {
+      vp.setDisplaySetPresentation(displaySetId, { voiRange: voiCommand.range });
+      vp.render();
+      const text = formatVoiRange(voiCommand.range);
+      if (text) {
+        setVoiText(text);
+        onVoiTextChangeRef.current?.(text);
+      }
+    } catch {
+      // 忽略视口尚未就绪时的预设指令
+    }
+  }, [voiCommand, viewportId]);
+
+  // Effect 4：响应顶部「全部复位」指令，通过 Generic 原生 API 一键恢复视角与默认窗宽窗位
   useEffect(() => {
     if (!resetTick) return;
     const vp = getSharedRenderingEngine().getViewport(viewportId) as
@@ -224,19 +316,26 @@ export function PlanarViewportCell({
     try {
       vp.resetViewState();
       vp.resetDisplaySetPresentation(displaySetId);
+      // 复位后若为 MONOCHROME1，仍需保持反相显示
+      if (photometric === 'MONOCHROME1') {
+        vp.setDisplaySetPresentation(displaySetId, { invert: true });
+      }
       vp.render();
 
       const resetRange =
         vp.getDisplaySetPresentation(displaySetId)?.voiRange ??
         vp.getDefaultVOIRange(displaySetId);
       const text = formatVoiRange(resetRange);
-      if (text) setVoiText(text);
+      if (text) {
+        setVoiText(text);
+        onVoiTextChangeRef.current?.(text);
+      }
     } catch {
       // 忽略未挂载完成时的复位异常
     }
-  }, [resetTick, viewportId]);
+  }, [resetTick, viewportId, photometric]);
 
-  // Effect 4：当主阅片器从其他 Tab 切回 Generic（visible 由 false -> true）时，重算画布尺寸防黑屏
+  // Effect 5：当主阅片器从其他 Tab 切回 Generic（visible 由 false -> true）时，重算画布尺寸防黑屏
   useEffect(() => {
     if (!visible) return;
     const raf = requestAnimationFrame(() => {
@@ -244,6 +343,17 @@ export function PlanarViewportCell({
     });
     return () => cancelAnimationFrame(raf);
   }, [visible]);
+
+  // Effect 6：监听容器尺寸变化（如收起左侧序列栏、缩放浏览器窗口），自动重算画布防拉伸裁切
+  useEffect(() => {
+    const element = elRef.current;
+    if (!element) return;
+    const ro = new ResizeObserver(() => {
+      resizeSharedRenderingEngine();
+    });
+    ro.observe(element);
+    return () => ro.disconnect();
+  }, []);
 
   return (
     <div

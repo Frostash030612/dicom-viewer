@@ -336,6 +336,7 @@ export default function App() {
             autoVoiRange={autoVoiRange}
             voiCommand={voiCommand}
             resetTick={resetTick}
+            onVoiTextChange={setVoiText}
           />
         </main>
       </div>
