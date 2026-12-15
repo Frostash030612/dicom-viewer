@@ -7,7 +7,7 @@ import { Enums } from '@cornerstonejs/core';
 import type { LeftTool } from '../types/viewer';
 import type { SupportedPlanarAxis } from './PlanarViewportCell';
 
-export type GenericLayoutMode = 'single' | 'mpr';
+export type GenericLayoutMode = 'single' | 'mpr' | '3d';
 
 interface GenericToolbarProps {
   layout: GenericLayoutMode;
@@ -96,6 +96,23 @@ export function GenericToolbar({
         >
           三视图 MPR
         </button>
+        <button
+          disabled={!canUseVolume}
+          title={canUseVolume ? '使用 Generic 家族的 VOLUME_3D_NEXT 进行 3D 立体容积渲染' : volumeStatus}
+          onClick={() => onChangeLayout('3d')}
+          style={{
+            padding: '4px 10px',
+            borderRadius: 6,
+            border: `1px solid ${layout === '3d' ? '#9333ea' : '#334155'}`,
+            background: layout === '3d' ? '#9333ea' : '#1e293b',
+            color: !canUseVolume ? '#64748b' : '#f8fafc',
+            fontSize: 12,
+            cursor: !canUseVolume ? 'not-allowed' : 'pointer',
+            opacity: !canUseVolume ? 0.55 : 1,
+          }}
+        >
+          3D 立体
+        </button>
 
         {layout === 'single' && (
           <>
@@ -176,13 +193,17 @@ export function GenericToolbar({
               清空测距
             </button>
           </>
-        ) : (
+        ) : layout === 'mpr' ? (
           <span style={{ fontSize: 12, color: '#7dd3fc' }}>
             左键拖动红/黄/绿十字定位线联动三视图
           </span>
+        ) : (
+          <span style={{ fontSize: 12, color: '#c084fc' }}>
+            Generic 3D 立体容积渲染（VOLUME_3D_NEXT）
+          </span>
         )}
 
-        {modality === 'CT' && (
+        {modality === 'CT' && layout !== '3d' && (
           <>
             <span style={{ color: '#475569' }}>|</span>
             <button
@@ -206,9 +227,11 @@ export function GenericToolbar({
           </>
         )}
 
-        <span style={{ fontSize: 11.5, color: '#64748b', marginLeft: 4 }}>
-          滚轮切层 · 右键缩放 · 中键平移
-        </span>
+        {layout !== '3d' && (
+          <span style={{ fontSize: 11.5, color: '#64748b', marginLeft: 4 }}>
+            滚轮切层 · 右键缩放 · 中键平移
+          </span>
+        )}
       </div>
     </div>
   );

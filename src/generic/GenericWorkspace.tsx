@@ -20,6 +20,7 @@ import {
 import { GenericToolbar, type GenericLayoutMode } from './GenericToolbar';
 import { GenericSinglePanel } from './GenericSinglePanel';
 import { GenericMprPanel } from './GenericMprPanel';
+import { GenericVolume3DPanel } from './GenericVolume3DPanel';
 
 export interface GenericWorkspaceProps {
   /** 当前活跃的 DICOM 序列（包含 imageIds 等信息） */
@@ -58,7 +59,9 @@ export function GenericWorkspace({
 
   // 安全回退：当前序列没有 3D Volume 时，布局回退到单窗、切面回退到 2D 原始切片
   const effectiveLayout: GenericLayoutMode =
-    genericLayout === 'mpr' && !volumeId ? 'single' : genericLayout;
+    (genericLayout === 'mpr' || genericLayout === '3d') && !volumeId
+      ? 'single'
+      : genericLayout;
   const activeAxis: SupportedPlanarAxis =
     axis !== Enums.OrientationAxis.ACQUISITION && !volumeId
       ? Enums.OrientationAxis.ACQUISITION
@@ -169,7 +172,7 @@ export function GenericWorkspace({
             resetTick={resetTick}
             onVoiTextChange={onVoiTextChange}
           />
-        ) : (
+        ) : effectiveLayout === 'mpr' ? (
           <GenericMprPanel
             series={series}
             volumeId={volumeId!}
@@ -177,6 +180,14 @@ export function GenericWorkspace({
             toolGroupTick={toolGroupTick}
             autoVoiRange={autoVoiRange}
             voiCommand={effectiveVoiCommand}
+            resetTick={resetTick}
+          />
+        ) : (
+          <GenericVolume3DPanel
+            series={series}
+            volumeId={volumeId!}
+            visible={visible}
+            toolGroupTick={toolGroupTick}
             resetTick={resetTick}
           />
         )}

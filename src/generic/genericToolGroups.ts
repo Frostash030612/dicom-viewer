@@ -12,6 +12,7 @@ import {
   StackScrollTool,
   LengthTool,
   CrosshairsTool,
+  TrackballRotateTool,
   annotation,
 } from '@cornerstonejs/tools';
 import { getSharedRenderingEngine } from '../services/engineManager';
@@ -31,6 +32,10 @@ export const GENERIC_MPR_VP_IDS = [
   GENERIC_MPR_CORONAL_VP,
 ] as const;
 export const GENERIC_MPR_TOOL_GROUP_ID = 'GENERIC_MPR_TOOL_GROUP';
+
+// 3D 立体容积渲染视口与工具组 ID（VOLUME_3D_NEXT 专属）
+export const GENERIC_3D_VP_ID = 'GENERIC_3D_NEXT_VP';
+export const GENERIC_3D_TOOL_GROUP_ID = 'GENERIC_3D_TOOL_GROUP';
 
 // 顶部左键工具按钮 -> Cornerstone3D Tools 内部工具名映射表
 const LEFT_TOOL_MAP: Record<LeftTool, string> = {
@@ -96,15 +101,30 @@ export function setupGenericToolGroups(): void {
       bindings: [{ mouseButton: ToolEnums.MouseBindings.Wheel }],
     });
   }
+
+  // 3. 3D 立体渲染工具组（VOLUME_3D_NEXT 专属：左键 360° 球面旋转，右键平移）
+  ToolGroupManager.destroyToolGroup(GENERIC_3D_TOOL_GROUP_ID);
+  const vrGroup = ToolGroupManager.createToolGroup(GENERIC_3D_TOOL_GROUP_ID);
+  if (vrGroup) {
+    vrGroup.addTool(TrackballRotateTool.toolName);
+    vrGroup.addTool(PanTool.toolName);
+    vrGroup.setToolActive(TrackballRotateTool.toolName, {
+      bindings: [{ mouseButton: ToolEnums.MouseBindings.Primary }],
+    });
+    vrGroup.setToolActive(PanTool.toolName, {
+      bindings: [{ mouseButton: ToolEnums.MouseBindings.Secondary }],
+    });
+  }
 }
 
 /**
- * 卸载时销毁两套 Generic 专属 ToolGroup
+ * 卸载时销毁三套 Generic 专属 ToolGroup
  */
 export function destroyGenericToolGroups(): void {
   try {
     ToolGroupManager.destroyToolGroup(GENERIC_SINGLE_TOOL_GROUP_ID);
     ToolGroupManager.destroyToolGroup(GENERIC_MPR_TOOL_GROUP_ID);
+    ToolGroupManager.destroyToolGroup(GENERIC_3D_TOOL_GROUP_ID);
   } catch {
     // 忽略卸载异常
   }

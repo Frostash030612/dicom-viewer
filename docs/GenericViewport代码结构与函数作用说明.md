@@ -17,10 +17,13 @@ flowchart TD
     C --> TG["genericToolGroups.ts<br/>单窗 & 三视图 ToolGroup 管理"]
     C --> S["GenericSinglePanel.tsx<br/>单窗 2D/MPR + 滑块 + Delete 删测距"]
     C --> M["GenericMprPanel.tsx<br/>三视图 MPR + 共享 DisplaySet + 十字线"]
+    C --> V3["GenericVolume3DPanel.tsx<br/>VOLUME_3D_NEXT 3D 立体渲染 + 灰度自适应"]
     S --> P["PlanarViewportCell.tsx<br/>通用 PLANAR_NEXT 视口单元"]
     M --> P
     M --> R["displaySetRegistry.ts<br/>逻辑 DisplaySet 注册表"]
+    V3 --> R
     P --> E["engineManager.ts<br/>全局共享 RenderingEngine"]
+    V3 --> E
 ```
 
 | 文件路径 | 核心定位 |
@@ -30,6 +33,7 @@ flowchart TD
 | `src/generic/genericToolGroups.ts` | **工具组与标注服务**：封装单窗与三视图两套 ToolGroup 的初始化/销毁、左键工具切换及清空测距标注 |
 | `src/generic/GenericSinglePanel.tsx` | **单窗视图面板**：封装单窗口 `<PlanarViewportCell />`、底部双向同步切层滑块与键盘 `Delete` 删除单条测距 |
 | `src/generic/GenericMprPanel.tsx` | **三视图 MPR 面板**：复用 3 个 `<PlanarViewportCell />` 组成 1+2 网格，统一注册共享 `mprDisplaySetId`、等齐激活红/黄/绿 `CrosshairsTool` 与安全复位 |
+| `src/generic/GenericVolume3DPanel.tsx` | **Generic 3D 立体渲染面板**：基于 `ViewportType.VOLUME_3D_NEXT` + `setDisplaySets` 实现 360° 球面旋转、滚轮缩放、8 种材质预设、Otsu MR 灰度自适应去噪与一键复位 |
 | `src/generic/PlanarViewportCell.tsx` | **核心视口单元**：封装 `ViewportType.PLANAR_NEXT` 生命周期、数据挂载、窗宽/反相、复位、自适应缩放与 HUD 角标 |
 | `src/generic/displaySetRegistry.ts` | **逻辑数据集注册表**：统一封装 `genericViewportDisplaySetMetadataProvider.add/remove`，供三视图 MPR 与后续多模态融合复用 |
 | `src/generic/sandbox/GenericSandboxApp.tsx` | **独立沙盒外壳**：零干扰的最小页面，只负责选本地 DICOM 文件夹、建共享 Volume 并传给 `GenericWorkspace` |
@@ -107,6 +111,16 @@ flowchart TD
 | `handleViewportReady(vpId)` | 接收 3 个 `<PlanarViewportCell />` 的 `onReady` 回调，登记已就绪视口并更新 `readyCount`。 |
 | **Effect 3：三视图就绪激活十字线** | 监听 `[toolGroupTick, readyCount]`，当 3 个视口全部就绪（或 HMR 重建工具组）后，幂等绑定 3 个视口到 `GENERIC_MPR_TOOL_GROUP` 并激活红/黄/绿 `CrosshairsTool`、平移、缩放与滚轮。 |
 | **Effect 4：安全「全部复位」** | 避开 `5.28.1` `resetCrosshairs()` 递归 Bug：先 `setToolDisabled(CrosshairsTool)` → 遍历 3 个视口执行 `resetViewState()` + `setImageIdIndex(Math.floor(total / 2))` 回到中间层 + `render()` → 下一帧（`raf2`）再 `setToolActive(CrosshairsTool)` 居中重绘十字线。 |
+
+### 3.6 Generic 3D 立体渲染面板：[src/generic/GenericVolume3DPanel.tsx](../src/generic/GenericVolume3DPanel.tsx)
+| 函数 / Effect | 作用与实现说明 |
+| :--- | :--- |
+| `getVolumeAdaptiveStats(volumeId)` | 从 `VoxelManager` 抽样统计像素分布，取 99 分位数（`p99`）防噪点过曝，并用 Otsu（大津法）自动计算当前序列的背景去噪百分比。 |
+| `applyGeneric3DPreset(...)` | 通过 `utilities.applyPreset(actor, adaptedPreset)` 作用于 `VOLUME_3D_NEXT` 的 `vtkVolume` Actor，按真实灰度区间重映射颜色/不透明度传递函数，并对 `-MIP` 预设切换最大密度投影混合模式。 |
+| **Effect 1：`setup3D()` + 滚轮缩放** | 启用 `ViewportType.VOLUME_3D_NEXT` → 绑定 `GENERIC_3D_TOOL_GROUP`（左键 `TrackballRotateTool` + 右键 `PanTool`）→ 注册 `generic-3d:${volumeId}` DisplaySet → `await vp.setDisplaySets({ displaySetId })` → 记录初始正面朝向并应用自适应预设；同时绑定原生 `wheel` 监听通过 `getViewState / setViewState` 实现平滑缩放。 |
+| **Effect 2：HMR 工具组重绑** | 监听 `toolGroupTick`，热更新重建工具组后自动重新绑定 `GENERIC_3D_NEXT_VP`。 |
+| **Effect 3：响应「全部复位」** | 通过 `vp.setViewState` 恢复初始正面 `viewPlaneNormal / viewUp` + `vp.resetViewState()` + 重新应用 Otsu 自适应预设。 |
+| **Effect 4：`ResizeObserver`** | 容器宽高真实变化超过 `1px` 时调用 `resizeSharedRenderingEngine()`。 |
 
 ---
 
