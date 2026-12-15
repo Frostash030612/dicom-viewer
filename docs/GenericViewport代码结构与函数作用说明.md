@@ -11,19 +11,27 @@
 ```mermaid
 flowchart TD
     A1["主阅片器 App.tsx<br/>(http://localhost:5173/)"] --> B["GenericViewportPanel.tsx<br/>(1 行薄壳转发)"]
-    A2["独立沙盒 GenericSandboxApp.tsx<br/>(http://localhost:5173/generic-demo.html)"] --> C["GenericWorkspace.tsx<br/>工作台编排：ToolGroup + 工具栏 + 滑块"]
+    A2["独立沙盒 GenericSandboxApp.tsx<br/>(http://localhost:5173/generic-demo.html)"] --> C["GenericWorkspace.tsx<br/>顶层轻编排（状态与区域调度）"]
     B --> C
-    C --> D["PlanarViewportCell.tsx<br/>核心 PLANAR_NEXT 视口单元"]
-    D --> E1["engineManager.ts<br/>全局共享 RenderingEngine"]
-    D --> E2["ToolGroupManager<br/>GENERIC_PLANAR_TOOL_GROUP"]
-    D --> E3["genericViewportDisplaySetMetadataProvider<br/>逻辑 DisplaySet 元数据表"]
+    C --> T["GenericToolbar.tsx<br/>顶部控制栏 UI"]
+    C --> TG["genericToolGroups.ts<br/>单窗 & 三视图 ToolGroup 管理"]
+    C --> S["GenericSinglePanel.tsx<br/>单窗 2D/MPR + 滑块 + Delete 删测距"]
+    C --> M["GenericMprPanel.tsx<br/>三视图 MPR + 共享 DisplaySet + 十字线"]
+    S --> P["PlanarViewportCell.tsx<br/>通用 PLANAR_NEXT 视口单元"]
+    M --> P
+    M --> R["displaySetRegistry.ts<br/>逻辑 DisplaySet 注册表"]
+    P --> E["engineManager.ts<br/>全局共享 RenderingEngine"]
 ```
 
 | 文件路径 | 核心定位 |
 | :--- | :--- |
-| `src/generic/PlanarViewportCell.tsx` | **核心视口单元**：封装 `ViewportType.PLANAR_NEXT` 的完整生命周期、数据挂载、窗宽/反相、复位、自适应缩放与 HUD 角标 |
-| `src/generic/GenericWorkspace.tsx` | **工作台编排器**：管理专属 `ToolGroup`、切面切换、左键工具切换、测距清空/删除、CT 窗宽预设与底部切层滑块 |
-| `src/generic/displaySetRegistry.ts` | **逻辑数据集注册表（可选封装）**：统一封装 `genericViewportDisplaySetMetadataProvider.add/remove`，便于后续多视口/多模态融合复用 |
+| `src/generic/GenericWorkspace.tsx` | **顶层轻编排器（~170 行）**：仅管理布局状态、切面/左键工具状态、CT 窗宽指令，组合顶部栏与单窗/三视图面板 |
+| `src/generic/GenericToolbar.tsx` | **顶部控制栏（纯 UI）**：布局切换（单窗 / 三视图 MPR）、单窗 4 切面按钮、左键工具、清空测距与 CT 窗宽预设 |
+| `src/generic/genericToolGroups.ts` | **工具组与标注服务**：封装单窗与三视图两套 ToolGroup 的初始化/销毁、左键工具切换及清空测距标注 |
+| `src/generic/GenericSinglePanel.tsx` | **单窗视图面板**：封装单窗口 `<PlanarViewportCell />`、底部双向同步切层滑块与键盘 `Delete` 删除单条测距 |
+| `src/generic/GenericMprPanel.tsx` | **三视图 MPR 面板**：复用 3 个 `<PlanarViewportCell />` 组成 1+2 网格，统一注册共享 `mprDisplaySetId`、等齐激活红/黄/绿 `CrosshairsTool` 与安全复位 |
+| `src/generic/PlanarViewportCell.tsx` | **核心视口单元**：封装 `ViewportType.PLANAR_NEXT` 生命周期、数据挂载、窗宽/反相、复位、自适应缩放与 HUD 角标 |
+| `src/generic/displaySetRegistry.ts` | **逻辑数据集注册表**：统一封装 `genericViewportDisplaySetMetadataProvider.add/remove`，供三视图 MPR 与后续多模态融合复用 |
 | `src/generic/sandbox/GenericSandboxApp.tsx` | **独立沙盒外壳**：零干扰的最小页面，只负责选本地 DICOM 文件夹、建共享 Volume 并传给 `GenericWorkspace` |
 | `src/generic/sandbox/main.tsx` | **沙盒 React 挂载入口**：由根目录 `generic-demo.html` 引入，挂载 `<GenericSandboxApp />` |
 | `src/components/GenericViewportPanel.tsx` | **主阅片器桥接层**：1 行重导出 `GenericWorkspace`，让主阅片器与独立沙盒共享 100% 同一份代码 |
@@ -63,36 +71,42 @@ flowchart TD
 
 ---
 
-## 3. `GenericWorkspace.tsx` 逐函数与 Effect 详解
+## 3. 按区域拆分后的 5 个协作模块详解
 
-文件路径：[src/generic/GenericWorkspace.tsx](../src/generic/GenericWorkspace.tsx)
+为了避免 `GenericWorkspace.tsx` 膨胀，已参照旧架构的模块化思想将其拆分为 **1 个顶层轻编排 + 4 个区域专职模块**：
 
-### 3.1 常量与派生状态
-- **单窗与三视图双工具组隔离**：
-  - 单窗：`GENERIC_VIEWPORT_ID` / `GENERIC_TOOL_GROUP_ID`（左键支持调窗/测距/缩放/平移）。
-  - 三视图 MPR：`GENERIC_MPR_AXIAL_VP` / `GENERIC_MPR_SAGITTAL_VP` / `GENERIC_MPR_CORONAL_VP` 与 `GENERIC_MPR_TOOL_GROUP_ID`（左键专用于红/黄/绿 `CrosshairsTool` 十字线联动）。
-- **`genericLayout` / `effectiveLayout`**：布局状态 `'single' | 'mpr'`；当序列没有 3D `volumeId` 时自动安全回退到 `'single'`。
-- **`mprDisplaySetId`**：通过 `displaySetRegistry.ts` 为当前 `volumeId` 统一注册的 1 份共享 `displaySetId`，传给 3 个 MPR `<PlanarViewportCell />` 共用。
-- **`LEFT_TOOL_MAP`**：将界面按钮枚举 `'WindowLevel' | 'Length' | 'Zoom' | 'Pan'` 映射为 Cornerstone3D Tools 内部工具名。
-- **`effectiveVoiCommand`**：合并主阅片器顶部全局栏的 `voiCommand` 与 Generic 内部 CT 预设按钮的 `localVoiCmd`，永远取 `tick` 更新的那一条。
-- **`activeAxis`**：单窗安全回退逻辑——当当前序列不支持或尚未建好 3D Volume（`volumeId === null`）时，自动回退到 `Enums.OrientationAxis.ACQUISITION`（2D 原始切片），避免引用空 Volume 报错。
-
-### 3.2 `useEffect` 与业务函数分工
-
+### 3.1 顶层编排：[src/generic/GenericWorkspace.tsx](../src/generic/GenericWorkspace.tsx)
 | 函数 / Effect | 作用与实现说明 |
 | :--- | :--- |
-| **Effect 1：`setupToolGroup()`** | 同时创建单窗 `GENERIC_PLANAR_TOOL_GROUP` 与三视图 `GENERIC_MPR_TOOL_GROUP`。其中三视图工具组配置红/黄/绿 `CrosshairsTool`（并设置 `getReferenceLineSlabThicknessControlsOn: () => false` 隐藏 `5.28.1` 暂不支持的层厚方块手柄），初始先置为 `Disabled` 等 3 个 MPR 视口就绪后再激活。 |
-| **Effect 2：左键工具切换** | 响应 `leftTool` 变化（单窗模式）。先对 4 个左键组工具统一调用 `setToolPassive(toolName, { removeAllBindings: true })` 清空旧按键绑定，再重新分配左键 `Primary`，同时保留中键平移与右键缩放快捷键。 |
-| **Effect 3：键盘删除单条测距** | 在 `visible === true` 时监听全局 `keydown`（忽略输入框焦点）。按下 `Delete` / `Backspace` 时仅删除选中的 `LengthTool` 测距线并触发重绘。 |
-| **Effect 4：共享 `mprDisplaySetId` 注册** | 监听 `[series, volumeId]`，调用 `registerPlanarDisplaySet('generic-mpr:' + volumeId, ...)` 注册三视图共享数据集，卸载/切序列时自动注销。 |
-| **Effect 5：切换布局/序列清理** | 清空 `mprReadySetRef` 与 `mprReadyCount`；切回单窗时禁用 `CrosshairsTool`（顺带释放残留交互锁）。 |
-| **Effect 6：三视图就绪统一激活十字线** | 监听 `[effectiveLayout, toolGroupTick, mprReadyCount]`。当 3 个 MPR 视口全部回调 `handleMprViewportReady`（或 HMR 重建工具组后），幂等绑定 3 个视口到 `mprGroup` 并激活 `CrosshairsTool`、平移、缩放与滚轮。 |
-| **Effect 7：三视图「全部复位」（避开官方递归 Bug）** | 先 `setToolDisabled(CrosshairsTool)` 解绑 `onResetCamera` → 遍历 3 个 MPR 视口执行 `vp.resetViewState()` + `vp.setImageIdIndex(Math.floor(total / 2))` 回到中间层 + `vp.render()` → 下一帧（`raf2`）再 `setToolActive(CrosshairsTool)` 居中重绘十字线。 |
-| **Effect 8：布局切换重算画布** | 监听 `[visible, effectiveLayout]`，在 `requestAnimationFrame` 中调用 `resizeSharedRenderingEngine()`。 |
-| `handleMprViewportReady(vpId)` | 接收子视口 `onReady` 回调，登记已就绪视口 ID 并更新 `mprReadyCount`。 |
-| `handleClearLengthAnnotations()` | 一键移除所有 `LengthTool` 测距标注（不影响 MPR 十字定位线），并重绘视口。 |
-| `handleApplyCtPreset(ww, wl)` | 将 CT 肺窗/纵隔窗/骨窗转为 `voiRange`，生成递增 `tick` 的 `localVoiCmd` 下发给 `PlanarViewportCell`。 |
-| `handleSliceSliderChange(index)` | 响应底部切层滑块拖动，调用 `PlanarViewport.setImageIdIndex(index)` 精准跳层。 |
+| **Effect 1：`initTools()`** | 等 `initCornerstone()` 完成后调用 `setupGenericToolGroups()` 创建单窗与三视图两套工具组，递增 `toolGroupTick`；卸载时调用 `destroyGenericToolGroups()`。 |
+| **Effect 2：左键工具联动** | 监听 `[toolGroupTick, leftTool]`，调用 `applyGenericLeftTool(leftTool)` 切换单窗左键绑定。 |
+| **Effect 3：布局/显隐重排** | 监听 `[visible, effectiveLayout]`，调用 `resizeSharedRenderingEngine()`（内部 `rAF` 合并防抖）。 |
+| `handleApplyCtPreset(ww, wl)` | 将 CT 肺窗/纵隔窗/骨窗转为 `voiRange`，生成递增 `tick` 的 `localVoiCmd` 传给子面板。 |
+
+### 3.2 工具组与标注服务：[src/generic/genericToolGroups.ts](../src/generic/genericToolGroups.ts)
+| 函数名 | 作用与实现说明 |
+| :--- | :--- |
+| `setupGenericToolGroups()` | 统一创建单窗 `GENERIC_PLANAR_TOOL_GROUP` 与三视图 `GENERIC_MPR_TOOL_GROUP`（含红/黄/绿 `CrosshairsTool`，隐藏 `5.28.1` 暂不支持的层厚方块手柄，初始置为 `Disabled`）。 |
+| `destroyGenericToolGroups()` | 卸载时安全销毁两套工具组。 |
+| `applyGenericLeftTool(leftTool)` | 先对左键组 4 个工具调用 `setToolPassive(name, { removeAllBindings: true })` 防止按键追加抢占，再重新分配左键 `Primary` 并保留中键平移与右键缩放。 |
+| `clearGenericLengthAnnotations()` | 一键移除所有 `LengthTool` 测距标注（不影响 MPR 十字定位线），并触发重绘。 |
+
+### 3.3 顶部控制栏：[src/generic/GenericToolbar.tsx](../src/generic/GenericToolbar.tsx)
+- 纯受控 UI 组件：左侧负责「单窗 / 三视图 MPR」布局切换与单窗 4 切面按钮；右侧负责左键工具按钮、清空测距、三视图提示文案及 CT 模态快捷窗宽预设。
+
+### 3.4 单窗视图面板：[src/generic/GenericSinglePanel.tsx](../src/generic/GenericSinglePanel.tsx)
+| 函数 / Effect | 作用与实现说明 |
+| :--- | :--- |
+| **键盘删测距 `useEffect`** | 在 `visible === true` 时监听 `keydown`（跳过输入框焦点），按 `Delete / Backspace` 精准删除选中的 `LengthTool` 测距线并重绘。 |
+| `handleSliceSliderChange(index)` | 响应底部切层滑块拖动，调用 `PlanarViewport.setImageIdIndex(index)` 精准跳层，与滚轮切层双向同步。 |
+
+### 3.5 三视图 MPR 面板：[src/generic/GenericMprPanel.tsx](../src/generic/GenericMprPanel.tsx)
+| 函数 / Effect | 作用与实现说明 |
+| :--- | :--- |
+| **Effect 1：共享 `mprDisplaySetId`** | 调用 `registerPlanarDisplaySet('generic-mpr:' + volumeId, ...)` 为 3 个切面统一注册 1 份共享数据集，卸载/切序列时自动注销并禁用 `CrosshairsTool`。 |
+| `handleViewportReady(vpId)` | 接收 3 个 `<PlanarViewportCell />` 的 `onReady` 回调，登记已就绪视口并更新 `readyCount`。 |
+| **Effect 3：三视图就绪激活十字线** | 监听 `[toolGroupTick, readyCount]`，当 3 个视口全部就绪（或 HMR 重建工具组）后，幂等绑定 3 个视口到 `GENERIC_MPR_TOOL_GROUP` 并激活红/黄/绿 `CrosshairsTool`、平移、缩放与滚轮。 |
+| **Effect 4：安全「全部复位」** | 避开 `5.28.1` `resetCrosshairs()` 递归 Bug：先 `setToolDisabled(CrosshairsTool)` → 遍历 3 个视口执行 `resetViewState()` + `setImageIdIndex(Math.floor(total / 2))` 回到中间层 + `render()` → 下一帧（`raf2`）再 `setToolActive(CrosshairsTool)` 居中重绘十字线。 |
 
 ---
 

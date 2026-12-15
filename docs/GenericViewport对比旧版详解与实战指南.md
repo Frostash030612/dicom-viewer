@@ -262,9 +262,13 @@ dicom-viewer/
 ├── generic-demo.html                    # 独立学习沙盒入口（http://localhost:5173/generic-demo.html）
 └── src/
     ├── generic/
+    │   ├── GenericWorkspace.tsx         # 顶层轻编排：布局状态、工具组调度、组合各子区域
+    │   ├── GenericToolbar.tsx           # 顶部控制栏：布局/切面/左键工具/清空测距/CT 预设
+    │   ├── GenericSinglePanel.tsx       # 单窗面板：单视口 + 底部滑块 + Delete 删单条测距
+    │   ├── GenericMprPanel.tsx          # 三视图 MPR 面板：1+2 网格 + 共享 DisplaySet + 十字线联动与安全复位
     │   ├── PlanarViewportCell.tsx       # 核心：PLANAR_NEXT 视口单元（含 WW/WL 与 Slice 实时 HUD）
-    │   ├── GenericWorkspace.tsx         # 编排：ToolGroup 工具组 + 切面/左键工具栏
-    │   ├── displaySetRegistry.ts        # 可选封装：全局 DisplaySet 元数据注册表
+    │   ├── genericToolGroups.ts         # 工具组管理：单窗 & 三视图 ToolGroup 生命周期与测距清理
+    │   ├── displaySetRegistry.ts        # 逻辑数据集注册表（三视图共享 / 后续多模态融合）
     │   └── sandbox/
     │       ├── main.tsx                 # 沙盒 React 入口
     │       └── GenericSandboxApp.tsx    # 沙盒极简外壳：选本地文件夹 -> 建 Volume -> 渲染工作台
