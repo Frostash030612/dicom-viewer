@@ -63,6 +63,16 @@ export interface PlanarViewportCellProps {
   onSliceChange?: (current: number, total: number) => void;
   /** 调窗文字回调：将 WW / WL 文本同步给顶部全局导航栏 */
   onVoiTextChange?: (text: string) => void;
+  /** 外部统一注册的共享 DisplaySet ID（三视图 MPR 必须共享同一个 displaySetId，CrosshairsTool 才会判定为同一场景并允许拖动联动） */
+  displaySetId?: string | null;
+  /** 左上角自定义切面名称，不传则默认显示Planar_NEXT~mode */
+  label?: string;
+  /** 左上角标签边框和文字高亮色（红黄绿对应axial，sagittal，coronal） */
+  accentColor?: string;
+  /** 视口完成 setDisplaySets 与首帧渲染后的回调（用于三视图 MPR 等齐 3 个视口后再初始化十字线） */
+  onReady?: (viewportId: string) => void;
+  /** 三视图 MPR 模式下由 CrosshairsTool.resetCrosshairs 统一复位视角，避免重复复位冲突 */
+  skipResetViewState?: boolean;
 }
 
 export function PlanarViewportCell({
@@ -83,6 +93,11 @@ export function PlanarViewportCell({
   voiCommand,
   onSliceChange,
   onVoiTextChange,
+  displaySetId: externalDisplaySetId,
+  label,
+  accentColor = '#38bdf8',
+  onReady,
+  skipResetViewState = false,
 }: PlanarViewportCellProps) {
   // 供 Cornerstone3D 挂载 WebGL Canvas 的真实 DOM 容器
   const elRef = useRef<HTMLDivElement | null>(null);
@@ -90,8 +105,10 @@ export function PlanarViewportCell({
   // 用 Ref 持有最新回调，避免回调引用变化触发 Effect 1 反复销毁重建 WebGL 视口
   const onSliceChangeRef = useRef(onSliceChange);
   const onVoiTextChangeRef = useRef(onVoiTextChange);
+  const onReadyRef = useRef(onReady);
   onSliceChangeRef.current = onSliceChange;
   onVoiTextChangeRef.current = onVoiTextChange;
+  onReadyRef.current = onReady;
 
   // 右下角实时 HUD 状态：窗宽/窗位（WW/WL）、当前切片序号、底层实际渲染模式（stack/volume）
   const [voiText, setVoiText] = useState<string>('');
@@ -116,7 +133,9 @@ export function PlanarViewportCell({
 
     // 防止 React 严格模式二次挂载或快速切切面时，旧的异步回调晚回来覆盖新画面
     let cancelled = false;
-    const displaySetId = `ds:${viewportId}`;
+    // 若父组件传入共享 displaySetId（如三视图 MPR），则直接复用；否则按视口 ID 自动注册
+    const isManagedExternally = Boolean(externalDisplaySetId);
+    const displaySetId = externalDisplaySetId || `ds:${viewportId}`;
 
     // 实时监听调窗事件（左键拖动 WindowLevelTool 时高频触发 VOI_MODIFIED）
     const handleVoiModified = (evt: Event) => {
@@ -159,11 +178,15 @@ export function PlanarViewportCell({
       const engine = getSharedRenderingEngine();
 
       // 【步骤 1】在全局共享 RenderingEngine 上启用 PLANAR_NEXT 视口
+      // 关键：必须把 orientation 写进 defaultOptions，否则 resize / resetViewState 时 resolveRequestedOrientation() 会回退成原始采集面（Axial）
       engine.enableElement({
         viewportId,
         type: Enums.ViewportType.PLANAR_NEXT,
         element: element!,
-        defaultOptions: { background: [0, 0, 0] as [number, number, number] },
+        defaultOptions: {
+          orientation,
+          background: [0, 0, 0] as [number, number, number],
+        },
       });
 
       // 【步骤 2】把当前视口加入父组件建好的 ToolGroup，从而获得滚轮切层/调窗/缩放/平移/测距能力
@@ -180,14 +203,14 @@ export function PlanarViewportCell({
 
       const vp = engine.getViewport(viewportId) as PlanarViewport;
 
-      // 【步骤 3】向全局 DisplaySet 元数据表注册逻辑数据集
-      // - 不带 volumeId：PlanarViewport 自动走 2D 原始切片路径（无重采样，最清晰）
-      // - 带 volumeId 且切面为 AXIAL/SAGITTAL/CORONAL：自动走 3D 体切片 MPR 路径
-      utilities.genericViewportDisplaySetMetadataProvider.add(displaySetId, {
-        imageIds,
-        initialImageIdIndex: Math.floor(imageIds.length / 2),
-        ...(volumeId ? { volumeId } : {}),
-      });
+      // 【步骤 3】向全局 DisplaySet 元数据表注册逻辑数据集（若父组件已统一注册共享 DisplaySet 则直接复用）
+      if (!isManagedExternally) {
+        utilities.genericViewportDisplaySetMetadataProvider.add(displaySetId, {
+          imageIds,
+          initialImageIdIndex: Math.floor(imageIds.length / 2),
+          ...(volumeId ? { volumeId } : {}),
+        });
+      }
 
       // 【步骤 4】统一挂载数据集（取代旧版 StackViewport.setStack 与 VolumeViewport.setVolumes）
       await vp.setDisplaySets({ displaySetId, options: { orientation } });
@@ -238,6 +261,9 @@ export function PlanarViewportCell({
       } catch {
         // 忽略读取异常
       }
+
+      // 通知父组件：当前视口已完成 setDisplaySets 和首帧渲染（三视图 MPR 用来等齐 3 个视口后激活十字线）
+      onReadyRef.current?.(viewportId);
     }
 
     void run();
@@ -247,7 +273,9 @@ export function PlanarViewportCell({
       cancelled = true;
       element.removeEventListener(Enums.Events.VOI_MODIFIED, handleVoiModified);
       element.removeEventListener(Enums.Events.IMAGE_RENDERED, handleImageRendered);
-      utilities.genericViewportDisplaySetMetadataProvider.remove(displaySetId);
+      if (!isManagedExternally) {
+        utilities.genericViewportDisplaySetMetadataProvider.remove(displaySetId);
+      }
       if (toolGroupId) {
         try {
           ToolGroupManager.getToolGroup(toolGroupId)?.removeViewports(
@@ -265,7 +293,7 @@ export function PlanarViewportCell({
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewportId, toolGroupId, imageIds, volumeId, orientation]);
+  }, [viewportId, toolGroupId, imageIds, volumeId, orientation, externalDisplaySetId]);
 
   // Effect 2：工具组重建（例如 Vite HMR 热更新）时重新绑定当前视口，避免鼠标左/中/右键与滚轮脱离工具组
   useEffect(() => {
@@ -290,7 +318,7 @@ export function PlanarViewportCell({
       | undefined;
     if (!vp) return;
 
-    const displaySetId = `ds:${viewportId}`;
+    const displaySetId = externalDisplaySetId || `ds:${viewportId}`;
     try {
       vp.setDisplaySetPresentation(displaySetId, { voiRange: voiCommand.range });
       vp.render();
@@ -302,7 +330,7 @@ export function PlanarViewportCell({
     } catch {
       // 忽略视口尚未就绪时的预设指令
     }
-  }, [voiCommand, viewportId]);
+  }, [voiCommand, viewportId, externalDisplaySetId]);
 
   // Effect 4：响应顶部「全部复位」指令，通过 Generic 原生 API 一键恢复视角与默认窗宽窗位
   useEffect(() => {
@@ -312,9 +340,11 @@ export function PlanarViewportCell({
       | undefined;
     if (!vp) return;
 
-    const displaySetId = `ds:${viewportId}`;
+    const displaySetId = externalDisplaySetId || `ds:${viewportId}`;
     try {
-      vp.resetViewState();
+      if (!skipResetViewState) {
+        vp.resetViewState();
+      }
       vp.resetDisplaySetPresentation(displaySetId);
       // 复位后若为 MONOCHROME1，仍需保持反相显示
       if (photometric === 'MONOCHROME1') {
@@ -333,27 +363,25 @@ export function PlanarViewportCell({
     } catch {
       // 忽略未挂载完成时的复位异常
     }
-  }, [resetTick, viewportId, photometric]);
+  }, [resetTick, viewportId, photometric, skipResetViewState, externalDisplaySetId]);
 
-  // Effect 5：当主阅片器从其他 Tab 切回 Generic（visible 由 false -> true）时，重算画布尺寸防黑屏
-  useEffect(() => {
-    if (!visible) return;
-    const raf = requestAnimationFrame(() => {
-      resizeSharedRenderingEngine();
-    });
-    return () => cancelAnimationFrame(raf);
-  }, [visible]);
-
-  // Effect 6：监听容器尺寸变化（如收起左侧序列栏、缩放浏览器窗口），自动重算画布防拉伸裁切
+  // Effect 5：监听容器真实尺寸变化（仅在可见且宽高变化超过 1px 时触发），彻底杜绝 ResizeObserver 死循环
   useEffect(() => {
     const element = elRef.current;
-    if (!element) return;
+    if (!element || !visible) return;
+    let lastW = element.clientWidth;
+    let lastH = element.clientHeight;
     const ro = new ResizeObserver(() => {
+      const w = element.clientWidth;
+      const h = element.clientHeight;
+      if (Math.abs(w - lastW) <= 1 && Math.abs(h - lastH) <= 1) return;
+      lastW = w;
+      lastH = h;
       resizeSharedRenderingEngine();
     });
     ro.observe(element);
     return () => ro.disconnect();
-  }, []);
+  }, [visible]);
 
   return (
     <div
@@ -370,8 +398,8 @@ export function PlanarViewportCell({
       {/* Cornerstone3D 渲染画布容器 */}
       <div ref={elRef} style={{ width: '100%', height: '100%' }} />
 
-      {/* 左上角：显示当前底层自动推断出的渲染路径（stack 或 volume） */}
-      {renderMode && (
+      {/* 左上角：显示切面名称与底层渲染路径 */}
+      {(label || renderMode) && (
         <div
           style={{
             position: 'absolute',
@@ -380,14 +408,14 @@ export function PlanarViewportCell({
             padding: '2px 8px',
             borderRadius: 4,
             background: 'rgba(15, 23, 42, 0.78)',
-            border: '1px solid #38bdf8',
-            color: '#7dd3fc',
+            border: `1px solid ${accentColor}`,
+            color: accentColor,
             fontSize: 11.5,
             fontWeight: 600,
             pointerEvents: 'none',
           }}
         >
-          PLANAR_NEXT · {renderMode}
+          {label ? `${label}${renderMode ? ` · ${renderMode}` : ''}` : `PLANAR_NEXT · ${renderMode}`}
         </div>
       )}
 

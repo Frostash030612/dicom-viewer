@@ -9,6 +9,7 @@ import { RenderingEngine } from '@cornerstonejs/core';
 export const SHARED_ENGINE_ID = 'DICOM_VIEWER_SHARED_ENGINE';
 
 let sharedEngine: RenderingEngine | null = null;
+let resizeRafId: number | null = null;
 
 export function getSharedRenderingEngine(): RenderingEngine {
   if (!sharedEngine || sharedEngine.hasBeenDestroyed) {
@@ -17,11 +18,21 @@ export function getSharedRenderingEngine(): RenderingEngine {
   return sharedEngine;
 }
 
+/**
+ * 合并同一帧内多个视口/ResizeObserver 发起的 resize 请求，避免同时重绘 8 个 WebGL 视口导致主线程卡死
+ */
 export function resizeSharedRenderingEngine(): void {
   if (!sharedEngine || sharedEngine.hasBeenDestroyed) return;
-  try {
-    sharedEngine.resize(true, false);
-  } catch {
-    // 忽略销毁期间的 resize 异常
-  }
+  if (resizeRafId !== null) return;
+
+  resizeRafId = requestAnimationFrame(() => {
+    resizeRafId = null;
+    if (!sharedEngine || sharedEngine.hasBeenDestroyed) return;
+    try {
+      // keepCamera=true：重算画布尺寸时保留当前切面方向、缩放、平移和十字线位置
+      sharedEngine.resize(true, true);
+    } catch {
+      // 忽略销毁期间的 resize 异常
+    }
+  });
 }

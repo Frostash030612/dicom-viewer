@@ -292,3 +292,14 @@ dicom-viewer/
 4. **React 严格模式与组件卸载清理**
    - 异步 `setDisplaySets` 前后必须用 `let cancelled = false` 防止旧请求晚回来覆盖新切面；
    - `useEffect` 的 cleanup 里务必依次清理：`removeEventListener` → `genericViewportDisplaySetMetadataProvider.remove(displaySetId)` → `toolGroup.removeViewports` → `engine.disableElement(viewportId)`。
+5. **`enableElement` 的 `defaultOptions` 必须显式传入 `orientation`**
+   - 如果只在 `setDisplaySets({ options: { orientation } })` 里传切面，一旦发生 `resize` 或 `resetViewState()`，`PlanarViewport.resolveRequestedOrientation()` 会读取为空的 `defaultOptions.orientation`，把 `Sagittal` / `Coronal` 全重置回 `Axial`（且 3 个平行平面无交线，十字线随之消失）。
+6. **三视图 MPR 必须共享同一个 `displaySetId`（否则十字线拖不动）**
+   - `CrosshairsTool._checkIfViewportsRenderingSameScene` 在 Generic 视口上会严格比较 `ref.dataId === otherRef.dataId`；若 3 个切面各自注册了不同 `displaySetId`，十字线虽然能画出来但无法拖动联动。通过 `displaySetRegistry.ts` 统一注册 1 份共享 `mprDisplaySetId` 传入 3 个 `<PlanarViewportCell />` 即可解决。
+7. **`CrosshairsTool` 必须等 3 个 MPR 视口全部 `setDisplaySets` 完成后再激活**
+   - 提前激活会导致 `toolCenter` 为 `undefined`，点击视口时 `CrosshairsTool._jump` 抛错中断并把全局 `state.isInteractingWithTool` 锁死在 `true`。通过子视口 `onReady` 回调凑齐 3 个视口后再调用 `setToolActive(CrosshairsTool)`。
+8. **`@cornerstonejs/tools@5.28.1` 在 GenericViewport 上的已知限制与 Bug**
+   - **官方递归 Bug**：`CrosshairsTool.resetCrosshairs()` 会调用 `viewport.resetViewState()` → 触发 `CAMERA_RESET` → 回调 `onResetCamera()` → 再次调 `resetCrosshairs()` 导致页面无限递归卡死；绕过办法是**先 `setToolDisabled(CrosshairsTool)` → 手动 `resetViewState()` + `setImageIdIndex(Math.floor(total / 2))` 回到中间层 → 下一帧再 `setToolActive(CrosshairsTool)`**。
+   - **暂未开放的操作**：`5.28.1` 源码在 `CrosshairsTool.js` 第 1044 行（`OPERATION.ROTATE` 斜切旋转）和第 1117 行（`OPERATION.SLAB` 层厚拖拽）对 `GenericViewport` 直接写了 `return`，目前仅支持拖动十字线交点/线条平移联动；需斜切旋转时请使用旧版 `Volume`（`MprViewportPanel.tsx`）。
+9. **共享引擎的 Resize 防抖合并与 `keepCamera = true`**
+   - 多个面板与 `ResizeObserver` 同一帧反复调用 `sharedEngine.resize()` 容易引起主线程卡顿，在 `engineManager.ts` 中通过 `requestAnimationFrame` 合并同帧请求，并使用 `sharedEngine.resize(true, true)` 避免缩放窗口时重置当前切面与十字线位置。

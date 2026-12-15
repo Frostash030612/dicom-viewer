@@ -34,9 +34,14 @@ flowchart TD
 
 文件路径：[src/generic/PlanarViewportCell.tsx](../src/generic/PlanarViewportCell.tsx)
 
-### 2.1 关键类型与 Ref
+### 2.1 关键类型、Props 与 Ref
 - **`SupportedPlanarAxis`**：将切面方向收窄为 `ACQUISITION | AXIAL | SAGITTAL | CORONAL` 四种枚举联合类型，满足 `PlanarViewport.setDisplaySets` 的严格 TypeScript 类型要求。
-- **`onSliceChangeRef` / `onVoiTextChangeRef`**：用 `useRef` 持有父组件传入的最新回调函数，避免父组件重渲染生成新函数引用时，误触发核心 `Effect 1` 反复销毁重建 WebGL 视口。
+- **三视图 MPR 复用新增 Props**：
+  - `displaySetId?: string | null`：支持由父组件统一注册并传入**共享 `displaySetId`**（三视图 MPR 必须共享同一个 `displaySetId`，`CrosshairsTool` 才会判定为同一场景允许拖动联动）；不传时则按 `ds:${viewportId}` 自动注册与清理。
+  - `label` / `accentColor`：左上角切面名称与红/黄/绿高亮色（对应 Axial / Sagittal / Coronal）。
+  - `onReady?: (viewportId: string) => void`：在 `setDisplaySets` 与首帧 `render` 完成后回调父组件，供三视图等齐 3 个视口后再激活十字线。
+  - `skipResetViewState?: boolean`：三视图 MPR 模式下设为 `true`，由父组件按安全时序统一复位视角与中间层，避免触发 `CrosshairsTool` 递归 Bug。
+- **`onSliceChangeRef` / `onVoiTextChangeRef` / `onReadyRef`**：用 `useRef` 持有父组件传入的最新回调函数，避免父组件重渲染生成新函数引用时，误触发核心 `Effect 1` 反复销毁重建 WebGL 视口。
 
 ### 2.2 辅助函数与事件回调
 
@@ -46,16 +51,15 @@ flowchart TD
 | `handleVoiModified(evt)` | 监听画布 DOM 上的 `VOI_MODIFIED` 事件。用户左键拖动调窗时实时更新右下角 `voiText`，并通过 `onVoiTextChangeRef` 同步给顶部全局导航栏。 |
 | `handleImageRendered()` | 监听 `IMAGE_RENDERED` 事件。调用 **`vp.getNumberOfSlices()`** 和 **`vp.getSliceIndex()`** 获取当前切面方向真实的重建总层数与当前索引（解决 Sagittal/Coronal 下 `getImageIds().length` 仍是原始层数的问题），同步更新右下角 `Slice` 文字与父组件底部滑块。 |
 
-### 2.3 六个 `useEffect` 分工一览
+### 2.3 五个 `useEffect` 分工一览
 
 | Effect | 触发依赖 | 核心职责 |
 | :--- | :--- | :--- |
-| **Effect 1：`run()`（核心生命周期）** | `[viewportId, toolGroupId, imageIds, volumeId, orientation]` | 按官方文档 5 步完成视口初始化与渲染：<br>1. `initCornerstone()` 等待全局初始化完成；<br>2. `engine.enableElement({ type: PLANAR_NEXT })` 启用视口；<br>3. `ToolGroupManager.getToolGroup(...).addViewport(...)` 接入交互工具；<br>4. `genericViewportDisplaySetMetadataProvider.add(displaySetId, ...)` 注册逻辑数据集（不传 `volumeId` 走 2D Stack，传 `volumeId` 且切 MPR 走 3D 体切片）；<br>5. `await vp.setDisplaySets({ displaySetId, options: { orientation } })` 挂载数据；<br>6. 计算兜底窗宽（适配无默认 WW/WL 的 PET）与 `MONOCHROME1` 自动反相，调用 `vp.setDisplaySetPresentation(...)` 与 `vp.render()`；<br>7. **Cleanup 清理**：置 `cancelled = true` 防竞态，依次解绑事件、注销 DisplaySet、移出 ToolGroup、`disableElement`。 |
+| **Effect 1：`run()`（核心生命周期）** | `[viewportId, toolGroupId, imageIds, volumeId, orientation, externalDisplaySetId]` | 按官方文档 5 步完成视口初始化与渲染：<br>1. `initCornerstone()` 等待全局初始化完成；<br>2. `engine.enableElement({ type: PLANAR_NEXT, defaultOptions: { orientation, background } })` 启用视口（**必须在 `defaultOptions` 中显式传入 `orientation`**，否则 `resize` / `resetViewState` 会把 Sagittal/Coronal 重置回 Axial）；<br>3. `ToolGroupManager.getToolGroup(...).addViewport(...)` 接入交互工具；<br>4. 若父组件未传外部 `displaySetId`，则向 `genericViewportDisplaySetMetadataProvider` 自动注册 `ds:${viewportId}`；<br>5. `await vp.setDisplaySets({ displaySetId, options: { orientation } })` 挂载数据；<br>6. 计算兜底窗宽（适配无默认 WW/WL 的 PET）与 `MONOCHROME1` 自动反相，调用 `vp.setDisplaySetPresentation(...)`、`vp.render()` 并触发 `onReady(viewportId)`；<br>7. **Cleanup 清理**：置 `cancelled = true` 防竞态，依次解绑事件、注销本地 DisplaySet、移出 ToolGroup、`disableElement`。 |
 | **Effect 2：ToolGroup 热更新重绑** | `[viewportId, toolGroupId, toolGroupTick]` | 当 Vite HMR 热更新导致父组件销毁并重建 `ToolGroup` 时，监听递增的 `toolGroupTick`，重新把当前 `viewportId` 绑定回新工具组，防止鼠标左/中/右键全部失灵。 |
-| **Effect 3：响应 CT 窗宽预设** | `[voiCommand, viewportId]` | 响应肺窗 / 纵隔窗 / 骨窗预设命令，调用 `vp.setDisplaySetPresentation(displaySetId, { voiRange })` + `vp.render()`，并刷新右下角与顶部栏的 `WW / WL` 文字。 |
-| **Effect 4：响应「全部复位」** | `[resetTick, viewportId, photometric]` | 调用 Generic 原生 `vp.resetViewState()`（复位缩放/平移/旋转）与 `vp.resetDisplaySetPresentation(displaySetId)`（复位窗宽），若为 `MONOCHROME1` 则重新补上 `invert: true`，最后重绘并同步 `WW / WL`。 |
-| **Effect 5：切 Tab 显隐重排** | `[visible]` | 当主阅片器从 Stack/Volume/3D 切回 Generic（`visible` 变 `true`）时，在 `requestAnimationFrame` 内调用 `resizeSharedRenderingEngine()`，防止隐藏挂载导致 canvas 尺寸为 0 或黑屏。 |
-| **Effect 6：`ResizeObserver` 自适应** | `[]` | 监听画布 DOM 容器尺寸变化（如收起左侧序列栏、拖拽浏览器窗口大小），自动触发 `resizeSharedRenderingEngine()`，防止图像拉伸变形。 |
+| **Effect 3：响应 CT 窗宽预设** | `[voiCommand, viewportId, externalDisplaySetId]` | 响应肺窗 / 纵隔窗 / 骨窗预设命令，调用 `vp.setDisplaySetPresentation(displaySetId, { voiRange })` + `vp.render()`，并刷新右下角与顶部栏的 `WW / WL` 文字。 |
+| **Effect 4：响应「全部复位」** | `[resetTick, viewportId, photometric, skipResetViewState, externalDisplaySetId]` | 当 `skipResetViewState` 为 `false`（单窗模式）时调用 `vp.resetViewState()`；随后调用 `vp.resetDisplaySetPresentation(displaySetId)` 复位窗宽，若为 `MONOCHROME1` 则重新补上 `invert: true`，最后重绘并同步 `WW / WL`。 |
+| **Effect 5：`ResizeObserver` 自适应** | `[visible]` | 仅在 `visible === true` 且容器宽高真实变化超过 `1px` 时触发 `resizeSharedRenderingEngine()`（底层在 `engineManager.ts` 中通过 `requestAnimationFrame` 防抖合并并以 `keepCamera = true` 执行），杜绝 Resize 风暴与死循环。 |
 
 ---
 
@@ -64,22 +68,31 @@ flowchart TD
 文件路径：[src/generic/GenericWorkspace.tsx](../src/generic/GenericWorkspace.tsx)
 
 ### 3.1 常量与派生状态
-- **`GENERIC_VIEWPORT_ID` / `GENERIC_TOOL_GROUP_ID`**：独立的视口与工具组 ID（`'GENERIC_PLANAR_DEMO'` / `'GENERIC_PLANAR_TOOL_GROUP'`），与旧版 `STACK_TOOL_GROUP` / `VOLUME_TOOL_GROUP` 彻底隔离。
+- **单窗与三视图双工具组隔离**：
+  - 单窗：`GENERIC_VIEWPORT_ID` / `GENERIC_TOOL_GROUP_ID`（左键支持调窗/测距/缩放/平移）。
+  - 三视图 MPR：`GENERIC_MPR_AXIAL_VP` / `GENERIC_MPR_SAGITTAL_VP` / `GENERIC_MPR_CORONAL_VP` 与 `GENERIC_MPR_TOOL_GROUP_ID`（左键专用于红/黄/绿 `CrosshairsTool` 十字线联动）。
+- **`genericLayout` / `effectiveLayout`**：布局状态 `'single' | 'mpr'`；当序列没有 3D `volumeId` 时自动安全回退到 `'single'`。
+- **`mprDisplaySetId`**：通过 `displaySetRegistry.ts` 为当前 `volumeId` 统一注册的 1 份共享 `displaySetId`，传给 3 个 MPR `<PlanarViewportCell />` 共用。
 - **`LEFT_TOOL_MAP`**：将界面按钮枚举 `'WindowLevel' | 'Length' | 'Zoom' | 'Pan'` 映射为 Cornerstone3D Tools 内部工具名。
 - **`effectiveVoiCommand`**：合并主阅片器顶部全局栏的 `voiCommand` 与 Generic 内部 CT 预设按钮的 `localVoiCmd`，永远取 `tick` 更新的那一条。
-- **`activeAxis`**：安全回退逻辑——当当前序列不支持或尚未建好 3D Volume（`volumeId === null`）时，自动回退到 `Enums.OrientationAxis.ACQUISITION`（2D 原始切片），避免引用空 Volume 报错。
+- **`activeAxis`**：单窗安全回退逻辑——当当前序列不支持或尚未建好 3D Volume（`volumeId === null`）时，自动回退到 `Enums.OrientationAxis.ACQUISITION`（2D 原始切片），避免引用空 Volume 报错。
 
-### 3.2 四个 `useEffect` 与三个业务函数
+### 3.2 `useEffect` 与业务函数分工
 
 | 函数 / Effect | 作用与实现说明 |
 | :--- | :--- |
-| **Effect 1：`setupToolGroup()`** | 等 `initCornerstone()` 完成后销毁残留同名工具组并新建 `GENERIC_PLANAR_TOOL_GROUP`，添加 `WindowLevel` / `Pan` / `Zoom` / `StackScroll` / `Length` 5 个工具，绑定默认键位（左键调窗、中键平移、右键缩放、滚轮切层），最后递增 `toolGroupTick` 通知子视口挂载并绑定。 |
-| **Effect 2：左键工具切换** | 响应 `leftTool` 变化。先对 4 个左键组工具统一调用 `setToolPassive(toolName, { removeAllBindings: true })` 清空旧按键绑定（防止 `setToolActive` 追加绑定导致平移抢占测距/缩放），再重新分配左键 `Primary`，同时保留中键平移与右键缩放快捷键。 |
-| **Effect 3：键盘删除单条测距** | 在 `visible === true` 时监听全局 `keydown`（忽略输入框焦点）。按下 `Delete` / `Backspace` 时检查 `annotation.selection.getAnnotationsSelected()`，仅删除 `toolName === LengthTool.toolName` 的测距线并触发重绘。 |
-| **Effect 4：空序列重置滑块** | 当 `series` 变为空时，将 `currentSlice` 与 `totalSlices` 清零。 |
-| `handleClearLengthAnnotations()` | 遍历 `annotation.state.getAllAnnotations()`，一键移除所有 `LengthTool` 测距标注（不影响 MPR 的 `CrosshairsTool` 十字线），并重绘视口。 |
-| `handleApplyCtPreset(ww, wl)` | 将 CT 肺窗（1500/-600）、纵隔窗（400/40）、骨窗（2000/400）通过 `toLowHighRange` 转为 `voiRange`，生成递增 `tick` 的 `localVoiCmd` 下发给 `PlanarViewportCell`。 |
-| `handleSliceSliderChange(index)` | 响应底部切层滑块拖动，调用 `PlanarViewport.setImageIdIndex(index)` 精准跳层（在 2D 原始切片与 Axial/Sagittal/Coronal MPR 模式下均有效）。 |
+| **Effect 1：`setupToolGroup()`** | 同时创建单窗 `GENERIC_PLANAR_TOOL_GROUP` 与三视图 `GENERIC_MPR_TOOL_GROUP`。其中三视图工具组配置红/黄/绿 `CrosshairsTool`（并设置 `getReferenceLineSlabThicknessControlsOn: () => false` 隐藏 `5.28.1` 暂不支持的层厚方块手柄），初始先置为 `Disabled` 等 3 个 MPR 视口就绪后再激活。 |
+| **Effect 2：左键工具切换** | 响应 `leftTool` 变化（单窗模式）。先对 4 个左键组工具统一调用 `setToolPassive(toolName, { removeAllBindings: true })` 清空旧按键绑定，再重新分配左键 `Primary`，同时保留中键平移与右键缩放快捷键。 |
+| **Effect 3：键盘删除单条测距** | 在 `visible === true` 时监听全局 `keydown`（忽略输入框焦点）。按下 `Delete` / `Backspace` 时仅删除选中的 `LengthTool` 测距线并触发重绘。 |
+| **Effect 4：共享 `mprDisplaySetId` 注册** | 监听 `[series, volumeId]`，调用 `registerPlanarDisplaySet('generic-mpr:' + volumeId, ...)` 注册三视图共享数据集，卸载/切序列时自动注销。 |
+| **Effect 5：切换布局/序列清理** | 清空 `mprReadySetRef` 与 `mprReadyCount`；切回单窗时禁用 `CrosshairsTool`（顺带释放残留交互锁）。 |
+| **Effect 6：三视图就绪统一激活十字线** | 监听 `[effectiveLayout, toolGroupTick, mprReadyCount]`。当 3 个 MPR 视口全部回调 `handleMprViewportReady`（或 HMR 重建工具组后），幂等绑定 3 个视口到 `mprGroup` 并激活 `CrosshairsTool`、平移、缩放与滚轮。 |
+| **Effect 7：三视图「全部复位」（避开官方递归 Bug）** | 先 `setToolDisabled(CrosshairsTool)` 解绑 `onResetCamera` → 遍历 3 个 MPR 视口执行 `vp.resetViewState()` + `vp.setImageIdIndex(Math.floor(total / 2))` 回到中间层 + `vp.render()` → 下一帧（`raf2`）再 `setToolActive(CrosshairsTool)` 居中重绘十字线。 |
+| **Effect 8：布局切换重算画布** | 监听 `[visible, effectiveLayout]`，在 `requestAnimationFrame` 中调用 `resizeSharedRenderingEngine()`。 |
+| `handleMprViewportReady(vpId)` | 接收子视口 `onReady` 回调，登记已就绪视口 ID 并更新 `mprReadyCount`。 |
+| `handleClearLengthAnnotations()` | 一键移除所有 `LengthTool` 测距标注（不影响 MPR 十字定位线），并重绘视口。 |
+| `handleApplyCtPreset(ww, wl)` | 将 CT 肺窗/纵隔窗/骨窗转为 `voiRange`，生成递增 `tick` 的 `localVoiCmd` 下发给 `PlanarViewportCell`。 |
+| `handleSliceSliderChange(index)` | 响应底部切层滑块拖动，调用 `PlanarViewport.setImageIdIndex(index)` 精准跳层。 |
 
 ---
 
