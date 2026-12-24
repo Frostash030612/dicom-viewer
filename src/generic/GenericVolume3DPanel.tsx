@@ -1,19 +1,14 @@
 /**
  * 文件说明：Generic 新一代 3D 立体容积渲染面板（src/generic/GenericVolume3DPanel.tsx）
- * 职责：基于 Cornerstone3D v5 的 ViewportType.VOLUME_3D_NEXT（GenericViewport 家族）构建：
+ * 职责：基于 Cornerstone3D v6 的 ViewportType.VOLUME_3D（VolumeViewport3D）构建：
  *       1. 通过 displaySetRegistry 注册逻辑 DisplaySet，再调用 vp.setDisplaySets({ displaySetId }) 挂载共享 volumeId；
  *       2. 复用 TrackballRotateTool（左键 360° 旋转）、PanTool（右键平移）与原生滚轮缩放（基于 getViewState/setViewState）；
  *       3. 支持 8 种内置 3D 材质预设、MIP 最大密度投影混合模式、以及基于 VoxelManager + Otsu 的 MR 灰度自适应去噪；
  *       4. 响应顶部「全部复位」指令，通过 setViewState + resetViewState 恢复初始正面朝向与自适应预设。
  */
 import { useEffect, useRef, useState } from 'react';
-import {
-  CONSTANTS,
-  Enums,
-  Types,
-  cache,
-  utilities as csUtilities,
-} from '@cornerstonejs/core';
+import type { VolumeViewport3D } from '@cornerstonejs/core';
+import { CONSTANTS, Enums, Types, cache } from '@cornerstonejs/core';
 import { ToolGroupManager } from '@cornerstonejs/tools';
 import { initCornerstone } from '../services/cornerstoneInit';
 import {
@@ -30,26 +25,6 @@ import {
   GENERIC_3D_TOOL_GROUP_ID,
   GENERIC_3D_VP_ID,
 } from './genericToolGroups';
-
-interface Volume3DNextLike {
-  setDisplaySets: (entry: { displaySetId: string }) => Promise<void>;
-  getDefaultActor: () => { actor?: unknown } | undefined;
-  getViewState: () => Types.ICamera;
-  setViewState: (patch: Partial<Types.ICamera>) => void;
-  resetViewState: (options?: {
-    resetPan?: boolean;
-    resetZoom?: boolean;
-    resetToCenter?: boolean;
-  }) => boolean;
-  render: () => void;
-}
-
-interface VtkVolumeActorLike {
-  getMapper?: () => {
-    setBlendModeToMaximumIntensity?: () => void;
-    setBlendModeToComposite?: () => void;
-  };
-}
 
 interface VolumeAdaptiveStats {
   dataMin: number;
@@ -148,34 +123,30 @@ function getVolumeAdaptiveStats(volumeId: string): VolumeAdaptiveStats | null {
   return { dataMin, dataMax, p99: effectiveMax, autoBgPct };
 }
 
-// 【Generic 3D 预设与自适应灰度映射】通过 utilities.applyPreset 直接作用于 VOLUME_3D_NEXT 的 vtkVolume Actor
+// 【Generic 3D 预设与自适应灰度映射】v6 通过 VolumeViewport3D 的外观 API 应用 preset / blendMode
 function applyGeneric3DPreset(
-  vp: Volume3DNextLike,
+  vp: VolumeViewport3D,
+  displaySetId: string,
   volumeId: string,
   presetName: string,
   adaptiveEnabled: boolean,
   bgThresholdPct?: number
 ): { range: [number, number]; usedBgPct: number } | null {
-  const actor = vp.getDefaultActor()?.actor as VtkVolumeActorLike | undefined;
   const basePreset = CONSTANTS.VIEWPORT_PRESETS.find((p) => p.name === presetName);
-  if (!actor || !basePreset) return null;
-
-  const mapper = actor.getMapper?.();
-  if (presetName.endsWith('-MIP')) {
-    mapper?.setBlendModeToMaximumIntensity?.();
-  } else {
-    mapper?.setBlendModeToComposite?.();
-  }
-
+  if (!basePreset) return null;
   const stats = getVolumeAdaptiveStats(volumeId);
+  const blendMode = presetName.endsWith('-MIP')
+    ? Enums.BlendModes.MAXIMUM_INTENSITY_BLEND
+    : Enums.BlendModes.COMPOSITE;
+
   if (!stats) {
-    csUtilities.applyPreset(actor as never, basePreset);
+    vp.setDisplaySetAppearance(displaySetId, { preset: basePreset, blendMode });
     return null;
   }
 
   const usedBgPct = bgThresholdPct ?? stats.autoBgPct;
   if (!adaptiveEnabled) {
-    csUtilities.applyPreset(actor as never, basePreset);
+    vp.setDisplaySetAppearance(displaySetId, { preset: basePreset, blendMode });
     return { range: [stats.dataMin, stats.dataMax], usedBgPct };
   }
 
@@ -221,7 +192,7 @@ function applyGeneric3DPreset(
     gradientOpacity: `4 0 0 ${Math.max(1, Math.round(span * 0.2))} 1`,
   };
 
-  csUtilities.applyPreset(actor as never, adaptedPreset);
+  vp.setDisplaySetAppearance(displaySetId, { preset: adaptedPreset, blendMode });
   return { range: [stats.dataMin, stats.dataMax], usedBgPct };
 }
 
@@ -233,6 +204,7 @@ export function GenericVolume3DPanel({
   resetTick,
 }: GenericVolume3DPanelProps) {
   const elRef = useRef<HTMLDivElement | null>(null);
+  const activeDisplaySetIdRef = useRef<string | null>(null);
   const defaultOriRef = useRef<{
     viewPlaneNormal: Types.Point3;
     viewUp: Types.Point3;
@@ -245,7 +217,7 @@ export function GenericVolume3DPanel({
   const [bgThresholdPct, setBgThresholdPct] = useState<number>(18);
   const [scalarRange, setScalarRange] = useState<[number, number] | null>(null);
 
-  // Effect 1：启用 VOLUME_3D_NEXT 视口 -> 绑定 3D 工具组 -> 注册 DisplaySet -> setDisplaySets 挂载渲染
+  // Effect 1：启用 VOLUME_3D 视口 -> 绑定 3D 工具组 -> 注册 DisplaySet -> setDisplaySets 挂载渲染
   useEffect(() => {
     const element = elRef.current;
     if (!element) return;
@@ -260,7 +232,7 @@ export function GenericVolume3DPanel({
       const engine = getSharedRenderingEngine();
       engine.enableElement({
         viewportId: GENERIC_3D_VP_ID,
-        type: Enums.ViewportType.VOLUME_3D_NEXT,
+        type: Enums.ViewportType.VOLUME_3D,
         element: element!,
         defaultOptions: {
           orientation: Enums.OrientationAxis.CORONAL,
@@ -278,7 +250,7 @@ export function GenericVolume3DPanel({
       }
 
       const vp = engine.getViewport(GENERIC_3D_VP_ID) as unknown as
-        | Volume3DNextLike
+        | VolumeViewport3D
         | undefined;
       if (!vp) return;
 
@@ -290,6 +262,7 @@ export function GenericVolume3DPanel({
 
       await vp.setDisplaySets({ displaySetId });
       if (cancelled) return;
+      activeDisplaySetIdRef.current = displaySetId;
 
       // 记录初始正面朝向，供后续「全部复位」恢复旋转角度
       const initCam = vp.getViewState();
@@ -305,7 +278,7 @@ export function GenericVolume3DPanel({
       setPreset3D(defaultPreset);
       setAdaptiveRange(shouldAdapt);
 
-      const res = applyGeneric3DPreset(vp, volumeId, defaultPreset, shouldAdapt);
+      const res = applyGeneric3DPreset(vp, displaySetId, volumeId, defaultPreset, shouldAdapt);
       if (res) {
         setScalarRange(res.range);
         setBgThresholdPct(res.usedBgPct);
@@ -322,7 +295,7 @@ export function GenericVolume3DPanel({
     const onWheelZoom = (evt: WheelEvent) => {
       evt.preventDefault();
       const vp = getSharedRenderingEngine().getViewport(GENERIC_3D_VP_ID) as unknown as
-        | Volume3DNextLike
+        | VolumeViewport3D
         | undefined;
       if (!vp) return;
       const cam = vp.getViewState();
@@ -349,6 +322,9 @@ export function GenericVolume3DPanel({
     return () => {
       cancelled = true;
       element.removeEventListener('wheel', onWheelZoom);
+      if (activeDisplaySetIdRef.current === displaySetId) {
+        activeDisplaySetIdRef.current = null;
+      }
       unregisterPlanarDisplaySet(displaySetId);
       try {
         ToolGroupManager.getToolGroup(GENERIC_3D_TOOL_GROUP_ID)?.removeViewports(
@@ -384,10 +360,11 @@ export function GenericVolume3DPanel({
   // Effect 3：响应顶部「全部复位」恢复初始 3D 朝向、缩放与 Otsu 自适应预设
   useEffect(() => {
     if (!resetTick) return;
+    const displaySetId = activeDisplaySetIdRef.current;
     const vp = getSharedRenderingEngine().getViewport(GENERIC_3D_VP_ID) as unknown as
-      | Volume3DNextLike
+      | VolumeViewport3D
       | undefined;
-    if (!vp) return;
+    if (!vp || !displaySetId) return;
     try {
       if (defaultOriRef.current) {
         vp.setViewState({
@@ -396,7 +373,7 @@ export function GenericVolume3DPanel({
         });
       }
       vp.resetViewState();
-      const res = applyGeneric3DPreset(vp, volumeId, preset3D, adaptiveRange);
+      const res = applyGeneric3DPreset(vp, displaySetId, volumeId, preset3D, adaptiveRange);
       if (res) {
         setScalarRange(res.range);
         setBgThresholdPct(res.usedBgPct);
@@ -427,11 +404,12 @@ export function GenericVolume3DPanel({
 
   function handleChangePreset(nextPreset: string) {
     setPreset3D(nextPreset);
+    const displaySetId = activeDisplaySetIdRef.current;
     const vp = getSharedRenderingEngine().getViewport(GENERIC_3D_VP_ID) as unknown as
-      | Volume3DNextLike
+      | VolumeViewport3D
       | undefined;
-    if (!vp) return;
-    const res = applyGeneric3DPreset(vp, volumeId, nextPreset, adaptiveRange, bgThresholdPct);
+    if (!vp || !displaySetId) return;
+    const res = applyGeneric3DPreset(vp, displaySetId, volumeId, nextPreset, adaptiveRange, bgThresholdPct);
     if (res) setScalarRange(res.range);
     vp.render();
   }
@@ -439,11 +417,12 @@ export function GenericVolume3DPanel({
   function handleUpdateAdaptive(nextAdaptive: boolean, nextThresholdPct: number) {
     setAdaptiveRange(nextAdaptive);
     setBgThresholdPct(nextThresholdPct);
+    const displaySetId = activeDisplaySetIdRef.current;
     const vp = getSharedRenderingEngine().getViewport(GENERIC_3D_VP_ID) as unknown as
-      | Volume3DNextLike
+      | VolumeViewport3D
       | undefined;
-    if (!vp) return;
-    const res = applyGeneric3DPreset(vp, volumeId, preset3D, nextAdaptive, nextThresholdPct);
+    if (!vp || !displaySetId) return;
+    const res = applyGeneric3DPreset(vp, displaySetId, volumeId, preset3D, nextAdaptive, nextThresholdPct);
     if (res) setScalarRange(res.range);
     vp.render();
   }
@@ -475,7 +454,7 @@ export function GenericVolume3DPanel({
         }}
       >
         <span style={{ fontSize: 12, color: '#c084fc', fontWeight: 600 }}>
-          VOLUME_3D_NEXT（左键 360° 旋转 · 滚轮缩放 · 右键平移）
+          VOLUME_3D（左键 360° 旋转 · 滚轮缩放 · 右键平移）
         </span>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
@@ -549,7 +528,7 @@ export function GenericVolume3DPanel({
         </div>
       </div>
 
-      {/* VOLUME_3D_NEXT WebGL 画布 */}
+      {/* VOLUME_3D WebGL 画布 */}
       <div style={{ flex: 1, minHeight: 0, position: 'relative', borderRadius: 6, overflow: 'hidden', background: '#0a0f1e' }}>
         <div
           ref={elRef}

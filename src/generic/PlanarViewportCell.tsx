@@ -1,19 +1,25 @@
 /**
  * 文件说明：Generic 通用平面视口单元组件（src/generic/PlanarViewportCell.tsx）
  *
- * 【学习要点：Cornerstone3D v5 的 PLANAR_NEXT 核心 5 步】
- * 1. enableElement({ viewportId, type: ViewportType.PLANAR_NEXT, element }) —— 创建新一代平面视口
+ * 【学习要点：Cornerstone3D v6 的 PlanarViewport 核心 5 步】
+ * 1. enableElement({ viewportId, type: ViewportType.PLANAR, element }) —— 创建平面视口
  * 2. toolGroup.addViewport(viewportId, engineId) —— 绑定交互工具（调窗/切层/缩放/平移/测距）
- * 3. genericViewportDisplaySetMetadataProvider.add(displaySetId, data) —— 注册逻辑数据集
+ * 3. displaySetRegistry.add(displaySetId, data) —— 注册逻辑数据集
  * 4. await viewport.setDisplaySets({ displaySetId, options: { orientation } }) —— 挂载数据并自动推断 2D/3D 路径
- * 5. viewport.setDisplaySetPresentation(...) + viewport.render() —— 声明式设置窗宽/反相并渲染
+ * 5. viewport.setDisplaySetAppearance(displaySetId, ...) + viewport.render() —— 声明式设置窗宽/反相并渲染
  *
- * 与旧版区别：不需要区分 StackViewport 和 VolumeViewport，同一个 PLANAR_NEXT 组件
+ * 与旧版区别：不需要区分 StackViewport 和 VolumeViewport，同一个 PLANAR 视口
  * 既能渲染 2D 原始切片栈（不传 volumeId），也能渲染 3D MPR 切面（传入 volumeId + 切面方向），
  * 并完整复现旧版 StackViewportPanel 的自动兜底窗宽、MONOCHROME1 反相、CT 预设、滑块同步与容器自适应。
  */
 import { useEffect, useRef, useState } from 'react';
-import { Enums, imageLoader, utilities, type PlanarViewport } from '@cornerstonejs/core';
+import {
+  Enums,
+  imageLoader,
+  utilities,
+  type PlanarViewport,
+  displaySetRegistry,
+} from '@cornerstonejs/core';
 import { ToolGroupManager } from '@cornerstonejs/tools';
 import { initCornerstone } from '../services/cornerstoneInit';
 import {
@@ -23,7 +29,7 @@ import {
 } from '../services/engineManager';
 import type { VoiCommand, VoiRangeValue } from '../types/viewer';
 
-// PLANAR_NEXT 的 setDisplaySets 只接受这 4 个切面枚举（不能写成宽泛的 Enums.OrientationAxis，否则 TS 报错）
+// PLANAR 的 setDisplaySets 只接受这 4 个切面枚举（不能写成宽泛的 Enums.OrientationAxis，否则 TS 报错）
 export type SupportedPlanarAxis =
   | Enums.OrientationAxis.ACQUISITION
   | Enums.OrientationAxis.AXIAL
@@ -65,7 +71,7 @@ export interface PlanarViewportCellProps {
   onVoiTextChange?: (text: string) => void;
   /** 外部统一注册的共享 DisplaySet ID（三视图 MPR 必须共享同一个 displaySetId，CrosshairsTool 才会判定为同一场景并允许拖动联动） */
   displaySetId?: string | null;
-  /** 左上角自定义切面名称，不传则默认显示Planar_NEXT~mode */
+  /** 左上角自定义切面名称，不传则默认显示 PLANAR 视口与渲染模式 */
   label?: string;
   /** 左上角标签边框和文字高亮色（红黄绿对应axial，sagittal，coronal） */
   accentColor?: string;
@@ -126,7 +132,7 @@ export function PlanarViewportCell({
     return `WW: ${Math.round(windowWidth)} / WL: ${Math.round(windowCenter)}`;
   }
 
-  // Effect 1（核心）：创建 PLANAR_NEXT 视口 -> 绑定工具组 -> 注册 DisplaySet -> 挂载并应用初始窗宽/反相
+  // Effect 1（核心）：创建 PLANAR 视口 -> 绑定工具组 -> 注册 DisplaySet -> 挂载并应用初始窗宽/反相
   useEffect(() => {
     const element = elRef.current;
     if (!element || !imageIds.length) return;
@@ -137,10 +143,10 @@ export function PlanarViewportCell({
     const isManagedExternally = Boolean(externalDisplaySetId);
     const displaySetId = externalDisplaySetId || `ds:${viewportId}`;
 
-    // 实时监听调窗事件（左键拖动 WindowLevelTool 时高频触发 VOI_MODIFIED）
+    // 实时监听显示外观变化（v6 用 DISPLAY_SET_APPEARANCE_CHANGED 取代 VOI_MODIFIED）
     const handleVoiModified = (evt: Event) => {
-      const detail = (evt as CustomEvent<{ range?: VoiRangeValue }>).detail;
-      const text = formatVoiRange(detail?.range);
+      const detail = (evt as CustomEvent<{ effective?: { voiRange?: VoiRangeValue } }>).detail;
+      const text = formatVoiRange(detail?.effective?.voiRange);
       if (text) {
         setVoiText(text);
         onVoiTextChangeRef.current?.(text); // 同步给顶部全局栏
@@ -167,7 +173,7 @@ export function PlanarViewportCell({
       }
     };
 
-    element.addEventListener(Enums.Events.VOI_MODIFIED, handleVoiModified);
+    element.addEventListener(Enums.Events.DISPLAY_SET_APPEARANCE_CHANGED, handleVoiModified);
     element.addEventListener(Enums.Events.IMAGE_RENDERED, handleImageRendered);
 
     async function run() {
@@ -177,11 +183,11 @@ export function PlanarViewportCell({
 
       const engine = getSharedRenderingEngine();
 
-      // 【步骤 1】在全局共享 RenderingEngine 上启用 PLANAR_NEXT 视口
+      // 【步骤 1】在全局共享 RenderingEngine 上启用 PLANAR 视口
       // 关键：必须把 orientation 写进 defaultOptions，否则 resize / resetViewState 时 resolveRequestedOrientation() 会回退成原始采集面（Axial）
       engine.enableElement({
         viewportId,
-        type: Enums.ViewportType.PLANAR_NEXT,
+        type: Enums.ViewportType.PLANAR,
         element: element!,
         defaultOptions: {
           orientation,
@@ -205,15 +211,14 @@ export function PlanarViewportCell({
 
       // 【步骤 3】向全局 DisplaySet 元数据表注册逻辑数据集（若父组件已统一注册共享 DisplaySet 则直接复用）
       if (!isManagedExternally) {
-        utilities.genericViewportDisplaySetMetadataProvider.add(displaySetId, {
+        displaySetRegistry.add(displaySetId, {
           imageIds,
-          initialImageIdIndex: Math.floor(imageIds.length / 2),
           ...(volumeId ? { volumeId } : {}),
         });
       }
 
-      // 【步骤 4】统一挂载数据集（取代旧版 StackViewport.setStack 与 VolumeViewport.setVolumes）
-      await vp.setDisplaySets({ displaySetId, options: { orientation } });
+      // 【步骤 4】统一挂载数据集（取代旧版 Stack/Volume 视口的 setStack/setVolumes）
+      await vp.setDisplaySets({ displaySetId, options: { orientation, initialImageIdIndex: Math.floor(imageIds.length / 2) } });
       if (cancelled) return;
 
       // 【步骤 4.5】复现旧版 StackViewportPanel 的自动兜底窗宽（适配缺默认 WW/WL 的 PET）与 MONOCHROME1 自动反相
@@ -239,8 +244,8 @@ export function PlanarViewportCell({
       if (photometric === 'MONOCHROME1') initPresentation.invert = true;
 
       if (initPresentation.voiRange || initPresentation.invert) {
-        // Generic 用声明式 setDisplaySetPresentation 替代旧版 vp.setProperties
-        vp.setDisplaySetPresentation(displaySetId, initPresentation);
+        // v6 用声明式 setDisplaySetAppearance 替代旧版 vp.setProperties
+        vp.setDisplaySetAppearance(displaySetId, initPresentation);
       }
 
       // 【步骤 5】触发 WebGL 渲染
@@ -248,9 +253,16 @@ export function PlanarViewportCell({
 
       // 首次挂载完成后，主动读取一次初始 WW/WL、切片序号与底层渲染模式，立即展示在角标上
       try {
-        setRenderMode(vp.getCurrentMode());
+        // v6 不再公开 getCurrentMode；用 render plan 描述当前平面对的绘制方式
+        const firstLayer = vp.getRenderPlan()[0];
+        if (firstLayer) {
+          const renderPath = firstLayer.reslice === 'none' ? 'images' : 'volume';
+          setRenderMode(`${renderPath} · ${firstLayer.draw}`);
+        } else {
+          setRenderMode('');
+        }
         const initialRange =
-          vp.getDisplaySetPresentation(displaySetId)?.voiRange ??
+          vp.getDisplaySetAppearance(displaySetId)?.voiRange ??
           vp.getDefaultVOIRange(displaySetId);
         const text = formatVoiRange(initialRange);
         if (text) {
@@ -271,10 +283,10 @@ export function PlanarViewportCell({
     // 清理函数：切换序列/切面或卸载组件时，依次解绑事件、注销元数据、移出工具组并销毁视口
     return () => {
       cancelled = true;
-      element.removeEventListener(Enums.Events.VOI_MODIFIED, handleVoiModified);
+      element.removeEventListener(Enums.Events.DISPLAY_SET_APPEARANCE_CHANGED, handleVoiModified);
       element.removeEventListener(Enums.Events.IMAGE_RENDERED, handleImageRendered);
       if (!isManagedExternally) {
-        utilities.genericViewportDisplaySetMetadataProvider.remove(displaySetId);
+        displaySetRegistry.remove(displaySetId);
       }
       if (toolGroupId) {
         try {
@@ -320,7 +332,7 @@ export function PlanarViewportCell({
 
     const displaySetId = externalDisplaySetId || `ds:${viewportId}`;
     try {
-      vp.setDisplaySetPresentation(displaySetId, { voiRange: voiCommand.range });
+      vp.setDisplaySetAppearance(displaySetId, { voiRange: voiCommand.range });
       vp.render();
       const text = formatVoiRange(voiCommand.range);
       if (text) {
@@ -345,15 +357,15 @@ export function PlanarViewportCell({
       if (!skipResetViewState) {
         vp.resetViewState();
       }
-      vp.resetDisplaySetPresentation(displaySetId);
+      vp.resetDisplaySetAppearance(displaySetId);
       // 复位后若为 MONOCHROME1，仍需保持反相显示
       if (photometric === 'MONOCHROME1') {
-        vp.setDisplaySetPresentation(displaySetId, { invert: true });
+        vp.setDisplaySetAppearance(displaySetId, { invert: true });
       }
       vp.render();
 
       const resetRange =
-        vp.getDisplaySetPresentation(displaySetId)?.voiRange ??
+        vp.getDisplaySetAppearance(displaySetId)?.voiRange ??
         vp.getDefaultVOIRange(displaySetId);
       const text = formatVoiRange(resetRange);
       if (text) {
@@ -415,7 +427,7 @@ export function PlanarViewportCell({
             pointerEvents: 'none',
           }}
         >
-          {label ? `${label}${renderMode ? ` · ${renderMode}` : ''}` : `PLANAR_NEXT · ${renderMode}`}
+          {label ? `${label}${renderMode ? ` · ${renderMode}` : ''}` : `PLANAR · ${renderMode}`}
         </div>
       )}
 

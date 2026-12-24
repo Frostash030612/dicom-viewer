@@ -14,6 +14,7 @@ import {
   CrosshairsTool,
   TrackballRotateTool,
   annotation,
+  unload,
 } from '@cornerstonejs/tools';
 import { getSharedRenderingEngine } from '../services/engineManager';
 import type { LeftTool } from '../types/viewer';
@@ -33,7 +34,7 @@ export const GENERIC_MPR_VP_IDS = [
 ] as const;
 export const GENERIC_MPR_TOOL_GROUP_ID = 'GENERIC_MPR_TOOL_GROUP';
 
-// 3D 立体容积渲染视口与工具组 ID（VOLUME_3D_NEXT 专属）
+// 3D 立体容积渲染视口与工具组 ID（VOLUME_3D 专属）
 export const GENERIC_3D_VP_ID = 'GENERIC_3D_NEXT_VP';
 export const GENERIC_3D_TOOL_GROUP_ID = 'GENERIC_3D_TOOL_GROUP';
 
@@ -102,7 +103,7 @@ export function setupGenericToolGroups(): void {
     });
   }
 
-  // 3. 3D 立体渲染工具组（VOLUME_3D_NEXT 专属：左键 360° 球面旋转，右键平移）
+  // 3. 3D 立体渲染工具组（VOLUME_3D 专属：左键 360° 球面旋转，右键平移）
   ToolGroupManager.destroyToolGroup(GENERIC_3D_TOOL_GROUP_ID);
   const vrGroup = ToolGroupManager.createToolGroup(GENERIC_3D_TOOL_GROUP_ID);
   if (vrGroup) {
@@ -165,7 +166,8 @@ export function applyGenericLeftTool(leftTool: LeftTool): void {
 export function clearGenericLengthAnnotations(): void {
   for (const ann of annotation.state.getAllAnnotations()) {
     if (ann.metadata?.toolName === LengthTool.toolName && ann.annotationUID) {
-      annotation.state.removeAnnotation(ann.annotationUID);
+      // 应用级清除测距标注：v6 用 unload 彻底移除（不是模拟用户删除）
+      unload({ annotationUID: ann.annotationUID });
     }
   }
   try {

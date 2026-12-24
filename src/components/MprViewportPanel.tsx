@@ -1,15 +1,12 @@
 /**
  * 文件说明：独立三视图 MPR 多平面重建组件（src/components/MprViewportPanel.tsx）
- * 职责：封装 Axial（轴位）/ Sagittal（矢状位）/ Coronal（冠状位）三个正交 ORTHOGRAPHIC 视口
+ * 职责：封装 Axial（轴位）/ Sagittal（矢状位）/ Coronal（冠状位）三个正交 PlanarViewport
  *       （复用共享 RenderingEngine + 独立 VOLUME_TOOL_GROUP），接收父级传入的共享 volumeId，
  *       提供红/黄/绿 CrosshairsTool 十字定位线三视图联动、滚轮切层、窗宽预设同步与一键复位。
  */
 import { useEffect, useRef, useState } from 'react';
-import {
-  Enums,
-  Types,
-  setVolumesForViewports,
-} from '@cornerstonejs/core';
+import type { PlanarViewport } from '@cornerstonejs/core';
+import { Enums, displaySetRegistry } from '@cornerstonejs/core';
 import {
   Enums as ToolEnums,
   ToolGroupManager,
@@ -31,6 +28,11 @@ const AXIAL_VP_ID = 'VOLUME_AXIAL_VP';
 const SAGITTAL_VP_ID = 'VOLUME_SAGITTAL_VP';
 const CORONAL_VP_ID = 'VOLUME_CORONAL_VP';
 const VOLUME_VP_IDS = [AXIAL_VP_ID, SAGITTAL_VP_ID, CORONAL_VP_ID];
+const VOLUME_VP_ORIENTATIONS: Record<string, Enums.OrientationAxis> = {
+  [AXIAL_VP_ID]: Enums.OrientationAxis.AXIAL,
+  [SAGITTAL_VP_ID]: Enums.OrientationAxis.SAGITTAL,
+  [CORONAL_VP_ID]: Enums.OrientationAxis.CORONAL,
+};
 const VOLUME_TOOL_GROUP_ID = 'VOLUME_TOOL_GROUP';
 
 interface MprViewportPanelProps {
@@ -56,6 +58,8 @@ export function MprViewportPanel({
   const sagittalElRef = useRef<HTMLDivElement | null>(null);
   const coronalElRef = useRef<HTMLDivElement | null>(null);
   const [engineReadyTick, setEngineReadyTick] = useState(0);
+  // 当前三个 MPR 视口挂载的 DisplaySet ID（v6 以 displaySetId 管理数据和外观）
+  const activeDisplaySetIdRef = useRef<string | null>(null);
 
   // 1. 注册 3 个正交 MPR 视口 + CrosshairsTool 工具组
   useEffect(() => {
@@ -78,19 +82,19 @@ export function MprViewportPanel({
 
       engine.enableElement({
         viewportId: AXIAL_VP_ID,
-        type: Enums.ViewportType.ORTHOGRAPHIC,
+        type: Enums.ViewportType.PLANAR,
         element: axialEl!,
         defaultOptions: { orientation: Enums.OrientationAxis.AXIAL },
       });
       engine.enableElement({
         viewportId: SAGITTAL_VP_ID,
-        type: Enums.ViewportType.ORTHOGRAPHIC,
+        type: Enums.ViewportType.PLANAR,
         element: sagittalEl!,
         defaultOptions: { orientation: Enums.OrientationAxis.SAGITTAL },
       });
       engine.enableElement({
         viewportId: CORONAL_VP_ID,
-        type: Enums.ViewportType.ORTHOGRAPHIC,
+        type: Enums.ViewportType.PLANAR,
         element: coronalEl!,
         defaultOptions: { orientation: Enums.OrientationAxis.CORONAL },
       });
@@ -151,67 +155,83 @@ export function MprViewportPanel({
     };
   }, []);
 
-  // 2. 响应共享 volumeId 变化：清空旧 Actor 或绑定同一个 Volume 到三视图
+  // 2. 响应共享 volumeId 变化：注册基于该缓存 Volume 的 DisplaySet，并挂载到三个 PlanarViewport
   useEffect(() => {
-    if (engineReadyTick === 0) return;
+    if (engineReadyTick === 0 || !volumeId) return;
+
     const engine = getSharedRenderingEngine();
-
-    const clearAll = () => {
-      VOLUME_VP_IDS.forEach((vpId) => {
-        const vp = engine.getViewport(vpId) as Types.IVolumeViewport | undefined;
-        try {
-          if (vp) {
-            vp.removeAllActors();
-            vp.render();
-          }
-        } catch {
-          // ignore
-        }
-      });
-    };
-
-    if (!volumeId) {
-      clearAll();
-      return;
-    }
-
+    const displaySetId = `legacy-mpr:${volumeId}`;
+    const descriptor = { volumeId };
     let cancelled = false;
+
     async function bindMpr() {
       try {
-        clearAll();
-        // 把同一个 Volume 绑定到三视图
-        await setVolumesForViewports(engine, [{ volumeId: volumeId! }], VOLUME_VP_IDS);
-        if (cancelled) return;
-
-        // 重置三视图相机并且启动渲染
-        VOLUME_VP_IDS.forEach((vpId) => {
-          const mprVp = engine.getViewport(vpId) as Types.IVolumeViewport | undefined;
-          if (!mprVp) return;
-          mprVp.resetCamera();
-          if (autoVoiRange) {
-            mprVp.setProperties({ voiRange: autoVoiRange });
+        // v6 中 volumeId 只标识数据，具体切面由每个 PlanarViewport 的挂载选项 orientation 决定
+        displaySetRegistry.add(displaySetId, descriptor);
+        for (const vpId of VOLUME_VP_IDS) {
+          const mprVp = engine.getViewport(vpId) as PlanarViewport | undefined;
+          if (!mprVp) continue;
+          await mprVp.setDisplaySets({
+            displaySetId,
+            options: { orientation: VOLUME_VP_ORIENTATIONS[vpId] },
+          });
+          if (cancelled) {
+            // 挂载期间 volumeId 已变化：异步挂载完成后立即清理，避免残留旧 Volume
+            try {
+              mprVp.removeDisplaySet(displaySetId);
+              mprVp.render();
+            } catch {
+              // ignore
+            }
+            return;
           }
+        }
+
+        activeDisplaySetIdRef.current = displaySetId;
+        VOLUME_VP_IDS.forEach((vpId) => {
+          const mprVp = engine.getViewport(vpId) as PlanarViewport | undefined;
+          if (!mprVp) return;
+          mprVp.resetViewState();
+          if (autoVoiRange) {
+            mprVp.setDisplaySetAppearance(displaySetId, { voiRange: autoVoiRange });
+          }
+          mprVp.render();
         });
-        engine.renderViewports(VOLUME_VP_IDS);
       } catch {
-        // ignore
+        // Volume 被中断或不支持时忽略；下方 cleanup 会清理半完成状态
       }
     }
 
     void bindMpr();
     return () => {
       cancelled = true;
+      if (activeDisplaySetIdRef.current === displaySetId) {
+        activeDisplaySetIdRef.current = null;
+      }
+      VOLUME_VP_IDS.forEach((vpId) => {
+        const mprVp = engine.getViewport(vpId) as PlanarViewport | undefined;
+        try {
+          mprVp?.removeDisplaySet(displaySetId);
+          mprVp?.render();
+        } catch {
+          // ignore
+        }
+      });
+      if (displaySetRegistry.get(displaySetId) === descriptor) {
+        displaySetRegistry.remove(displaySetId);
+      }
     };
   }, [volumeId, engineReadyTick]);
 
   // 3. 当 Stack 算出兜底 autoVoiRange（如 PET）后同步应用到三视图
   useEffect(() => {
-    if (!volumeId || !autoVoiRange) return;
+    const displaySetId = activeDisplaySetIdRef.current;
+    if (!volumeId || !autoVoiRange || !displaySetId) return;
     const engine = getSharedRenderingEngine();
     VOLUME_VP_IDS.forEach((vpId) => {
-      const mprVp = engine.getViewport(vpId) as Types.IVolumeViewport | undefined;
+      const mprVp = engine.getViewport(vpId) as PlanarViewport | undefined;
       try {
-        mprVp?.setProperties({ voiRange: autoVoiRange });
+        mprVp?.setDisplaySetAppearance(displaySetId, { voiRange: autoVoiRange });
         mprVp?.render();
       } catch {
         // ignore
@@ -221,12 +241,13 @@ export function MprViewportPanel({
 
   // 4. 响应顶部窗宽窗位预设命令
   useEffect(() => {
-    if (!volumeId || !voiCommand) return;
+    const displaySetId = activeDisplaySetIdRef.current;
+    if (!volumeId || !voiCommand || !displaySetId) return;
     const engine = getSharedRenderingEngine();
     VOLUME_VP_IDS.forEach((vpId) => {
-      const mprVp = engine.getViewport(vpId) as Types.IVolumeViewport | undefined;
+      const mprVp = engine.getViewport(vpId) as PlanarViewport | undefined;
       try {
-        mprVp?.setProperties({ voiRange: voiCommand.range });
+        mprVp?.setDisplaySetAppearance(displaySetId, { voiRange: voiCommand.range });
         mprVp?.render();
       } catch {
         // ignore
@@ -237,17 +258,35 @@ export function MprViewportPanel({
   // 5. 响应顶部「复位」指令
   useEffect(() => {
     if (!volumeId || resetTick === 0) return;
+    const displaySetId = activeDisplaySetIdRef.current;
+    if (!displaySetId) return;
     const engine = getSharedRenderingEngine();
-    VOLUME_VP_IDS.forEach((vpId) => {
-      const mprVp = engine.getViewport(vpId) as Types.IVolumeViewport | undefined;
-      try {
-        mprVp?.resetCamera();
-        mprVp?.resetProperties();
-        mprVp?.render();
-      } catch {
-        // ignore
+    let cancelled = false;
+
+    async function resetMpr() {
+      for (const vpId of VOLUME_VP_IDS) {
+        const mprVp = engine.getViewport(vpId) as PlanarViewport | undefined;
+        if (!mprVp) continue;
+        try {
+          mprVp.resetViewState();
+          mprVp.resetDisplaySetAppearance(displaySetId!);
+          // v5 的 VolumeViewport.resetCamera() 会回到中间层；v6 需要显式回到中间层
+          const total = mprVp.getNumberOfSlices();
+          if (total > 0) {
+            await mprVp.setImageIdIndex(Math.floor(total / 2));
+          }
+          if (cancelled) return;
+          mprVp.render();
+        } catch {
+          // ignore
+        }
       }
-    });
+    }
+
+    void resetMpr();
+    return () => {
+      cancelled = true;
+    };
   }, [resetTick]);
 
   // 6. 切换到三视图窗口时刷新尺寸与渲染

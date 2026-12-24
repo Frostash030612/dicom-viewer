@@ -1,5 +1,5 @@
 {
-  "name": "wsl-cornerstone3d-v5-viewer",
+  "name": "wsl-cornerstone3d-v6-viewer",
   "version": "1.0.0",
   "private": true,
   "type": "module",
@@ -10,9 +10,9 @@
     "preview": "vite preview --host 0.0.0.0 --port 4173"
   },
   "dependencies": {
-    "@cornerstonejs/core": "^5.28.1",
-    "@cornerstonejs/dicom-image-loader": "^5.28.1",
-    "@cornerstonejs/tools": "^5.28.1",
+    "@cornerstonejs/core": "6.0.0-beta.31",
+    "@cornerstonejs/dicom-image-loader": "6.0.0-beta.31",
+    "@cornerstonejs/tools": "6.0.0-beta.31",
     "dicom-parser": "^1.8.21",
     "events": "^3.3.0",
     "lucide-react": "^0.468.0",
