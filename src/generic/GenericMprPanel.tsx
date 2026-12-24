@@ -58,6 +58,7 @@ export function GenericMprPanel({
     readySetRef.current.clear();
     setReadyCount(0);
 
+    // v6：initialImageIdIndex 改为每个 PlanarViewport 的挂载选项，共享描述符只保留 imageIds / volumeId
     const sharedId = `generic-mpr:${volumeId}`;
     registerPlanarDisplaySet(sharedId, {
       imageIds: series.imageIds,

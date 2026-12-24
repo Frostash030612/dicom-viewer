@@ -51,6 +51,7 @@ export function GenericSinglePanel({
       const selectedUids = annotation.selection.getAnnotationsSelected();
       if (!selectedUids.length) return;
 
+      // v6：removeAnnotation 返回 boolean；返回 false 表示删除被拒绝，不能当作已删除
       let removed = false;
       for (const uid of selectedUids) {
         const ann = annotation.state.getAnnotation(uid);

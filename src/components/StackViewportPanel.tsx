@@ -139,6 +139,7 @@ export function StackViewportPanel({
     setup().catch((err) => onStatusChange?.(`Stack 引擎初始化失败: ${String(err)}`));
 
     // 监听滚轮/代码切层事件，自动同步滑块和层号
+    // v6：统一用 NEW_IMAGE，detail.sliceIndex 对应旧版的 STACK_NEW_IMAGE / imageIdIndex
     const onNewImage = (evt: Event) => {
       const detail = (evt as CustomEvent).detail as { sliceIndex?: number } | undefined;
       if (typeof detail?.sliceIndex === 'number') {
@@ -221,6 +222,7 @@ export function StackViewportPanel({
       loadSeqRef.current++;
       setTotalSlices(0);
       setCurrentSlice(0);
+      // 没有可显示序列时：解除视口绑定并注销当前 DisplaySet，避免留下失效数据
       const staleDisplaySetId = displaySetIdRef.current;
       displaySetIdRef.current = null;
       const staleVp = getSharedRenderingEngine().getViewport(STACK_VIEWPORT_ID) as
@@ -271,6 +273,7 @@ export function StackViewportPanel({
             options: { initialImageIdIndex: 0 },
           });
         } catch (error) {
+          // 挂载失败只回收本次注册；比对 descriptor 引用，避免误删后来者的同名注册
           if (displaySetRegistry.get(displaySetId) === descriptor) {
             displaySetRegistry.remove(displaySetId);
           }
@@ -278,6 +281,7 @@ export function StackViewportPanel({
           throw error;
         }
         if (seq !== loadSeqRef.current) return;
+        // 新序列挂载成功后再注销上一份注册；旧 viewport 绑定已由 setDisplaySets 替换
         if (previousDisplaySetId && previousDisplaySetId !== displaySetId) {
           displaySetRegistry.remove(previousDisplaySetId);
         }

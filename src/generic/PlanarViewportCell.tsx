@@ -210,6 +210,7 @@ export function PlanarViewportCell({
       const vp = engine.getViewport(viewportId) as PlanarViewport;
 
       // 【步骤 3】向全局 DisplaySet 元数据表注册逻辑数据集（若父组件已统一注册共享 DisplaySet 则直接复用）
+      // 注意：initialImageIdIndex 已移到下一步的挂载 options；写进 descriptor 会被 PlanarViewport 拒绝
       if (!isManagedExternally) {
         displaySetRegistry.add(displaySetId, {
           imageIds,
@@ -286,6 +287,7 @@ export function PlanarViewportCell({
       element.removeEventListener(Enums.Events.DISPLAY_SET_APPEARANCE_CHANGED, handleVoiModified);
       element.removeEventListener(Enums.Events.IMAGE_RENDERED, handleImageRendered);
       if (!isManagedExternally) {
+        // 只注销本组件自己注册的 DisplaySet；外部共享的（如三视图 MPR）由父组件统一注销
         displaySetRegistry.remove(displaySetId);
       }
       if (toolGroupId) {

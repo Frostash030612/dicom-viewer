@@ -147,6 +147,7 @@ function applyAdaptive3DRange(
 ): { range: [number, number]; usedBgPct: number } | null {
   const basePreset = CONSTANTS.VIEWPORT_PRESETS.find((p) => p.name === presetName);
   const stats = getVolumeAdaptiveStats(volumeId);
+  // v6：MIP / 合成通过 BlendModes 枚举配置，不再直接调用 mapper.setBlendModeToMaximumIntensity()
   const blendMode = presetName.endsWith('-MIP')
     ? Enums.BlendModes.MAXIMUM_INTENSITY_BLEND
     : Enums.BlendModes.COMPOSITE;
@@ -224,6 +225,7 @@ export function Volume3DViewportPanel({
   // 3D 立体画布容器、初始正面朝向快照和 3D 预设状态
   const vrElRef = useRef<HTMLDivElement | null>(null);
   const defaultOriRef = useRef<{ viewPlaneNormal: Types.Point3; viewUp: Types.Point3 } | null>(null);
+  // 当前已挂载到 VolumeViewport3D 的 DisplaySet ID：预设、外观更新和复位都要用它定位外观
   const activeDisplaySetIdRef = useRef<string | null>(null);
   const [engineReadyTick, setEngineReadyTick] = useState(0);
   const [preset3D, setPreset3D] = useState<string>('MR-Default');
@@ -342,6 +344,7 @@ export function Volume3DViewportPanel({
     if (!vrVp) return;
 
     let cancelled = false;
+    // 给已缓存的共享 Volume 注册 DisplaySet；VolumeViewport3D 只需要 displaySetId 即可挂载
     const displaySetId = `legacy-3d:${volumeId}`;
     const descriptor = { volumeId };
 
@@ -359,6 +362,7 @@ export function Volume3DViewportPanel({
           }
           return;
         }
+        // 挂载成功后才设为当前 DisplaySet ID，避免异步挂载被取消时残留失效引用
         activeDisplaySetIdRef.current = displaySetId;
 
         // 自动挑选初始 3D 预设，并针对非 CT 模态自动按当前序列灰度分布（Otsu）自适应计算背景去噪阈值
@@ -405,6 +409,7 @@ export function Volume3DViewportPanel({
       } catch {
         // 视口可能已经销毁
       }
+      // 仅当注册表里仍是本次 descriptor 时才注销，避免误删后续同名注册
       if (displaySetRegistry.get(displaySetId) === descriptor) {
         displaySetRegistry.remove(displaySetId);
       }

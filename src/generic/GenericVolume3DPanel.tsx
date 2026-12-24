@@ -135,17 +135,20 @@ function applyGeneric3DPreset(
   const basePreset = CONSTANTS.VIEWPORT_PRESETS.find((p) => p.name === presetName);
   if (!basePreset) return null;
   const stats = getVolumeAdaptiveStats(volumeId);
+  // v6：MIP / 合成通过 BlendModes 枚举配置，不再直接调用 mapper.setBlendModeToMaximumIntensity()
   const blendMode = presetName.endsWith('-MIP')
     ? Enums.BlendModes.MAXIMUM_INTENSITY_BLEND
     : Enums.BlendModes.COMPOSITE;
 
   if (!stats) {
+    // 未取到灰度统计时退回到内置预设名称
     vp.setDisplaySetAppearance(displaySetId, { preset: basePreset, blendMode });
     return null;
   }
 
   const usedBgPct = bgThresholdPct ?? stats.autoBgPct;
   if (!adaptiveEnabled) {
+    // 关闭灰度自适应时直接使用原始预设
     vp.setDisplaySetAppearance(displaySetId, { preset: basePreset, blendMode });
     return { range: [stats.dataMin, stats.dataMax], usedBgPct };
   }
@@ -192,6 +195,7 @@ function applyGeneric3DPreset(
     gradientOpacity: `4 0 0 ${Math.max(1, Math.round(span * 0.2))} 1`,
   };
 
+  // 自适应重映射后的预设对象 + blendMode 一起写入外观
   vp.setDisplaySetAppearance(displaySetId, { preset: adaptedPreset, blendMode });
   return { range: [stats.dataMin, stats.dataMax], usedBgPct };
 }
@@ -204,6 +208,7 @@ export function GenericVolume3DPanel({
   resetTick,
 }: GenericVolume3DPanelProps) {
   const elRef = useRef<HTMLDivElement | null>(null);
+  // v6：预设和灰度自适应都按 DisplaySet 写入 VolumeViewport3D 的外观
   const activeDisplaySetIdRef = useRef<string | null>(null);
   const defaultOriRef = useRef<{
     viewPlaneNormal: Types.Point3;
@@ -262,6 +267,7 @@ export function GenericVolume3DPanel({
 
       await vp.setDisplaySets({ displaySetId });
       if (cancelled) return;
+      // 挂载成功后才记录当前 DisplaySet ID，供后续预设切换和复位使用
       activeDisplaySetIdRef.current = displaySetId;
 
       // 记录初始正面朝向，供后续「全部复位」恢复旋转角度
@@ -325,6 +331,7 @@ export function GenericVolume3DPanel({
       if (activeDisplaySetIdRef.current === displaySetId) {
         activeDisplaySetIdRef.current = null;
       }
+      // 清理本组件注册的 DisplaySet，防止切换序列 / 卸载后全局注册表残留
       unregisterPlanarDisplaySet(displaySetId);
       try {
         ToolGroupManager.getToolGroup(GENERIC_3D_TOOL_GROUP_ID)?.removeViewports(

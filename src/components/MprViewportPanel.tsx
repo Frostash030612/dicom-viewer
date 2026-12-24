@@ -160,6 +160,7 @@ export function MprViewportPanel({
     if (engineReadyTick === 0 || !volumeId) return;
 
     const engine = getSharedRenderingEngine();
+    // 用已缓存的共享 Volume 生成只读 DisplaySet 描述；三视图共用同一 ID，仅 orientation 不同
     const displaySetId = `legacy-mpr:${volumeId}`;
     const descriptor = { volumeId };
     let cancelled = false;
@@ -187,6 +188,7 @@ export function MprViewportPanel({
           }
         }
 
+        // 三个视图都挂载成功后才记录当前显示集 ID，供后续窗宽和复位操作使用
         activeDisplaySetIdRef.current = displaySetId;
         VOLUME_VP_IDS.forEach((vpId) => {
           const mprVp = engine.getViewport(vpId) as PlanarViewport | undefined;
@@ -217,6 +219,7 @@ export function MprViewportPanel({
           // ignore
         }
       });
+      // 只注销本次注册的 descriptor，防止误删后来同名重新注册的 DisplaySet
       if (displaySetRegistry.get(displaySetId) === descriptor) {
         displaySetRegistry.remove(displaySetId);
       }
