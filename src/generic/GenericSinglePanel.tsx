@@ -1,6 +1,6 @@
 /**
  * 文件说明：Generic 单窗视图面板（src/generic/GenericSinglePanel.tsx）
- * 职责：负责单窗模式下的 PLANAR_NEXT 渲染（支持 2D 原始切片与单切面 Axial/Sagittal/Coronal）、
+ * 职责：负责单窗模式下的 PLANAR 视口渲染（支持 2D 原始切片与单切面 Axial/Sagittal/Coronal）、
  *       底部双向同步切层滑块，以及键盘 Delete/Backspace 删除选中测距线。
  */
 import { useEffect, useState } from 'react';
@@ -54,8 +54,10 @@ export function GenericSinglePanel({
       let removed = false;
       for (const uid of selectedUids) {
         const ann = annotation.state.getAnnotation(uid);
-        if (ann?.metadata?.toolName === LengthTool.toolName) {
-          annotation.state.removeAnnotation(uid);
+        if (
+          ann?.metadata?.toolName === LengthTool.toolName &&
+          annotation.state.removeAnnotation(uid)
+        ) {
           removed = true;
         }
       }

@@ -1,5 +1,5 @@
 /**
- * 文件说明：Cornerstone3D v5 全局初始化模块（src/services/cornerstoneInit.ts）
+ * 文件说明：Cornerstone3D v6 全局初始化模块（src/services/cornerstoneInit.ts）
  * 职责：单例初始化 @cornerstonejs/core 渲染引擎、流式 Volume 加载器、DICOM Web Worker 解码器池，
  *       以及 @cornerstonejs/tools 并全局注册所有交互工具类。
  */
@@ -30,12 +30,8 @@ export function initCornerstone(): Promise<void> {
             //初始化核心
             await csRenderInit();
 
-            //注册volume加载器
-            volumeLoader.registerUnknownVolumeLoader(
-                cornerstoneStreamingImageVolumeLoader as unknown as Parameters<
-                    typeof volumeLoader.registerUnknownVolumeLoader
-                >[0]
-            );
+            // 注册 Volume 加载器（v6 直接接受内置流式加载器，无需类型断言）
+            volumeLoader.registerUnknownVolumeLoader(cornerstoneStreamingImageVolumeLoader);
 
             //初始化DICOM解码器和Web Worker池
             cornerstoneDICOMImageLoader.init({

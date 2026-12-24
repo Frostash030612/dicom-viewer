@@ -61,7 +61,6 @@ export function GenericMprPanel({
     const sharedId = `generic-mpr:${volumeId}`;
     registerPlanarDisplaySet(sharedId, {
       imageIds: series.imageIds,
-      initialImageIdIndex: Math.floor(series.imageIds.length / 2),
       volumeId,
     });
     setMprDisplaySetId(sharedId);

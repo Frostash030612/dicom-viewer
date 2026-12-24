@@ -1,12 +1,12 @@
-import { utilities as csUtilities } from '@cornerstonejs/core';
+import { displaySetRegistry } from '@cornerstonejs/core';
 /**
- * TODO: 封装 Cornerstone3D v5 的 genericViewportDisplaySetMetadataProvider
- * 1. registerPlanarDisplaySet(displaySetId, { imageIds, initialImageIdIndex?, volumeId? })
+ * 封装 Cornerstone3D v6 的 displaySetRegistry
+ * 1. registerPlanarDisplaySet(displaySetId, { imageIds, volumeId? })
  * 2. unregisterPlanarDisplaySet(displaySetId)
+ * 注意：v6 的 initialImageIdIndex 是视口挂载选项，不能再放进 DisplaySet 描述符。
  */
 export interface PlanarDisplaySetInput {
   imageIds: string[];
-  initialImageIdIndex?: number;
   volumeId?: string;
 }
 
@@ -17,9 +17,8 @@ export function registerPlanarDisplaySet(
   displaySetId: string,
   data: PlanarDisplaySetInput
 ): void {
-  csUtilities.genericViewportDisplaySetMetadataProvider.add(displaySetId, {
+  displaySetRegistry.add(displaySetId, {
     imageIds: data.imageIds,
-    initialImageIdIndex: data.initialImageIdIndex ?? 0,
     ...(data.volumeId ? { volumeId: data.volumeId } : {}),
   });
   registeredIds.add(displaySetId);
@@ -31,7 +30,7 @@ export function unregisterPlanarDisplaySet(
 ): void {
   if (!displaySetId) return;
   try {
-    csUtilities.genericViewportDisplaySetMetadataProvider.remove(displaySetId);
+    displaySetRegistry.remove(displaySetId);
   } catch {
     //忽略重复注销
   }

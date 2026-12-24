@@ -98,7 +98,7 @@ export function GenericToolbar({
         </button>
         <button
           disabled={!canUseVolume}
-          title={canUseVolume ? '使用 Generic 家族的 VOLUME_3D_NEXT 进行 3D 立体容积渲染' : volumeStatus}
+          title={canUseVolume ? '使用 VolumeViewport3D（ViewportType.VOLUME_3D）进行 3D 立体容积渲染' : volumeStatus}
           onClick={() => onChangeLayout('3d')}
           style={{
             padding: '4px 10px',
@@ -199,7 +199,7 @@ export function GenericToolbar({
           </span>
         ) : (
           <span style={{ fontSize: 12, color: '#c084fc' }}>
-            Generic 3D 立体容积渲染（VOLUME_3D_NEXT）
+            Generic 3D 立体容积渲染（VOLUME_3D）
           </span>
         )}
 

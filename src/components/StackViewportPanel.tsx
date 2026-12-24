@@ -1,15 +1,17 @@
 /**
  * 文件说明：单窗口 2D Stack 视口组件（src/components/StackViewportPanel.tsx）
- * 职责：封装单个 Cornerstone3D StackViewport（复用共享 RenderingEngine + 独立 STACK_TOOL_GROUP），
+ * 职责：封装单个 Cornerstone3D v6 PlanarViewport（复用共享 RenderingEngine + 独立 STACK_TOOL_GROUP），
  *       内置 2D 工具栏（调窗/测距/缩放/平移/清空测距，及 CT 模态专属的肺窗/纵隔窗/骨窗预设），
  *       支持滚轮与滑块切层、点选测距线按 Delete 删除、自动兜底窗宽窗位、MONOCHROME1 反相与实时 WW/WL 上报。
  */
 import { useEffect, useRef, useState } from 'react';
+import type { PlanarViewport } from '@cornerstonejs/core';
 import {
   Enums,
-  Types,
   imageLoader,
   utilities as csUtilities,
+  displaySetRegistry,
+  cache,
 } from '@cornerstonejs/core';
 import {
   Enums as ToolEnums,
@@ -20,6 +22,7 @@ import {
   StackScrollTool,
   LengthTool,
   annotation,
+  unload,
 } from '@cornerstonejs/tools';
 import { initCornerstone } from '../services/cornerstoneInit';
 import {
@@ -57,19 +60,22 @@ export function StackViewportPanel({
   const stackElRef = useRef<HTMLDivElement | null>(null);
   const loadSeqRef = useRef(0);
   const loadedSeriesIdRef = useRef<string | null>(null);
+  // v6 中显示数据要先注册到 displaySetRegistry，再通过 displaySetId 挂载到 PlanarViewport
+  const displaySetIdRef = useRef<string | null>(null);
 
   const [engineReadyTick, setEngineReadyTick] = useState(0);
   const [leftTool, setLeftTool] = useState<LeftTool>('WindowLevel');
   const [totalSlices, setTotalSlices] = useState(0);
   const [currentSlice, setCurrentSlice] = useState(0);
 
-  // 读取 WW/WL 给事件回调和复位使用
+  // 读取 WW/WL 给事件回调和复位使用（v6 使用 effective appearance 代替 getProperties）
   function emitVoiDisplay() {
     const vp = getSharedRenderingEngine().getViewport(STACK_VIEWPORT_ID) as
-      | Types.IStackViewport
+      | PlanarViewport
       | undefined;
-    if (!vp) return;
-    const { voiRange } = vp.getProperties();
+    const displaySetId = displaySetIdRef.current;
+    if (!vp || !displaySetId) return;
+    const voiRange = vp.getEffectiveDisplaySetAppearance(displaySetId)?.voiRange;
     if (!voiRange) return;
     const { windowWidth, windowCenter } = csUtilities.windowLevel.toWindowLevel(
       voiRange.lower,
@@ -80,7 +86,7 @@ export function StackViewportPanel({
     }
   }
 
-  // 1. 初始化单窗口 StackViewport + STACK_TOOL_GROUP
+  // 1. 初始化单窗口 PlanarViewport（Stack 模式）+ STACK_TOOL_GROUP
   useEffect(() => {
     const stackEl = stackElRef.current;
     if (!stackEl) return;
@@ -97,7 +103,7 @@ export function StackViewportPanel({
 
       engine.enableElement({
         viewportId: STACK_VIEWPORT_ID,
-        type: Enums.ViewportType.STACK,
+        type: Enums.ViewportType.PLANAR,
         element: stackEl!,
       });
 
@@ -134,17 +140,17 @@ export function StackViewportPanel({
 
     // 监听滚轮/代码切层事件，自动同步滑块和层号
     const onNewImage = (evt: Event) => {
-      const detail = (evt as CustomEvent).detail as { imageIdIndex?: number } | undefined;
-      if (typeof detail?.imageIdIndex === 'number') {
-        setCurrentSlice(detail.imageIdIndex);
+      const detail = (evt as CustomEvent).detail as { sliceIndex?: number } | undefined;
+      if (typeof detail?.sliceIndex === 'number') {
+        setCurrentSlice(detail.sliceIndex);
       }
       emitVoiDisplay();
     };
     // 监听鼠标拖动调窗事件，自动更新 WW/WL 文本
     const onVoiModified = () => emitVoiDisplay();
 
-    stackEl.addEventListener(Enums.Events.STACK_NEW_IMAGE, onNewImage);
-    stackEl.addEventListener(Enums.Events.VOI_MODIFIED, onVoiModified);
+    stackEl.addEventListener(Enums.Events.NEW_IMAGE, onNewImage);
+    stackEl.addEventListener(Enums.Events.DISPLAY_SET_APPEARANCE_CHANGED, onVoiModified);
 
     const ro = new ResizeObserver(() => {
       resizeSharedRenderingEngine();
@@ -154,10 +160,27 @@ export function StackViewportPanel({
     return () => {
       cancelled = true;
       ro.disconnect();
-      stackEl.removeEventListener(Enums.Events.STACK_NEW_IMAGE, onNewImage);
-      stackEl.removeEventListener(Enums.Events.VOI_MODIFIED, onVoiModified);
+      stackEl.removeEventListener(Enums.Events.NEW_IMAGE, onNewImage);
+      stackEl.removeEventListener(Enums.Events.DISPLAY_SET_APPEARANCE_CHANGED, onVoiModified);
       ToolGroupManager.destroyToolGroup(STACK_TOOL_GROUP_ID);
       loadedSeriesIdRef.current = null;
+      // 组件卸载 / HMR 销毁时注销本组件注册的 DisplaySet
+      const currentDisplaySetId = displaySetIdRef.current;
+      displaySetIdRef.current = null;
+      if (currentDisplaySetId) {
+        try {
+          getSharedRenderingEngine()
+            .getViewport(STACK_VIEWPORT_ID)
+            ?.removeDisplaySet(currentDisplaySetId);
+        } catch {
+          // 视口可能已经销毁
+        }
+        try {
+          displaySetRegistry.remove(currentDisplaySetId);
+        } catch {
+          // ignore
+        }
+      }
       try {
         getSharedRenderingEngine().disableElement(STACK_VIEWPORT_ID);
       } catch {
@@ -198,12 +221,34 @@ export function StackViewportPanel({
       loadSeqRef.current++;
       setTotalSlices(0);
       setCurrentSlice(0);
+      const staleDisplaySetId = displaySetIdRef.current;
+      displaySetIdRef.current = null;
+      const staleVp = getSharedRenderingEngine().getViewport(STACK_VIEWPORT_ID) as
+        | PlanarViewport
+        | undefined;
+      if (staleDisplaySetId) {
+        try {
+          staleVp?.removeDisplaySet(staleDisplaySetId);
+        } catch {
+          // ignore
+        }
+        try {
+          displaySetRegistry.remove(staleDisplaySetId);
+        } catch {
+          // ignore
+        }
+        try {
+          staleVp?.render();
+        } catch {
+          // ignore
+        }
+      }
       return;
     }
 
     const seq = ++loadSeqRef.current;
     const vp = getSharedRenderingEngine().getViewport(STACK_VIEWPORT_ID) as
-      | Types.IStackViewport
+      | PlanarViewport
       | undefined;
     if (!vp) return;
 
@@ -213,11 +258,31 @@ export function StackViewportPanel({
         await imageLoader.loadAndCacheImage(series!.imageIds[0]);
         if (seq !== loadSeqRef.current) return;
 
-        await vp!.setStack(series!.imageIds, 0);
+        const imageIds = series!.imageIds;
+        const previousDisplaySetId = displaySetIdRef.current;
+        // 每个逻辑序列使用自己的稳定 ID；v6 的 initialImageIdIndex 是挂载选项而不是描述符字段
+        const displaySetId = `stack:${series!.id}`;
+        const descriptor = { imageIds };
+        displaySetRegistry.add(displaySetId, descriptor);
+        displaySetIdRef.current = displaySetId;
+        try {
+          await vp!.setDisplaySets({
+            displaySetId,
+            options: { initialImageIdIndex: 0 },
+          });
+        } catch (error) {
+          if (displaySetRegistry.get(displaySetId) === descriptor) {
+            displaySetRegistry.remove(displaySetId);
+          }
+          if (displaySetIdRef.current === displaySetId) displaySetIdRef.current = null;
+          throw error;
+        }
         if (seq !== loadSeqRef.current) return;
+        if (previousDisplaySetId && previousDisplaySetId !== displaySetId) {
+          displaySetRegistry.remove(previousDisplaySetId);
+        }
 
-        vp!.resetCamera();
-        vp!.resetProperties();
+        vp!.resetViewState();
 
         // 缺少默认 WW/WL 时（如 FDG PET）按实际像素范围计算兜底 voiRange
         let autoVoiRange: VoiRangeValue | undefined;
@@ -226,9 +291,10 @@ export function StackViewportPanel({
             series!.defaultWW,
             series!.defaultWL
           );
-          vp!.setProperties({ voiRange: autoVoiRange });
+          vp!.setDisplaySetAppearance(displaySetId, { voiRange: autoVoiRange });
         } else {
-          const csImg = vp!.getCornerstoneImage();
+          const currentImageId = vp!.getCurrentImageId();
+          const csImg = currentImageId ? cache.getImage(currentImageId) : undefined;
           if (
             csImg &&
             Number.isFinite(csImg.minPixelValue) &&
@@ -240,13 +306,13 @@ export function StackViewportPanel({
             const upper = csImg.maxPixelValue * slope + intercept;
             if (upper > lower) {
               autoVoiRange = { lower, upper };
-              vp!.setProperties({ voiRange: autoVoiRange });
+              vp!.setDisplaySetAppearance(displaySetId, { voiRange: autoVoiRange });
             }
           }
         }
 
         if (series!.photometric === 'MONOCHROME1') {
-          vp!.setProperties({ invert: true });
+          vp!.setDisplaySetAppearance(displaySetId, { invert: true });
         }
 
         vp!.render();
@@ -269,11 +335,12 @@ export function StackViewportPanel({
   useEffect(() => {
     if (!voiCommand) return;
     const vp = getSharedRenderingEngine().getViewport(STACK_VIEWPORT_ID) as
-      | Types.IStackViewport
+      | PlanarViewport
       | undefined;
-    if (!vp || !series) return;
+    const displaySetId = displaySetIdRef.current;
+    if (!vp || !series || !displaySetId) return;
     try {
-      vp.setProperties({ voiRange: voiCommand.range });
+      vp.setDisplaySetAppearance(displaySetId, { voiRange: voiCommand.range });
       vp.render();
       emitVoiDisplay();
     } catch {
@@ -285,14 +352,17 @@ export function StackViewportPanel({
   useEffect(() => {
     if (resetTick === 0 || !series) return;
     const vp = getSharedRenderingEngine().getViewport(STACK_VIEWPORT_ID) as
-      | Types.IStackViewport
+      | PlanarViewport
       | undefined;
+    const displaySetId = displaySetIdRef.current;
     if (!vp) return;
     try {
-      vp.resetCamera();
-      vp.resetProperties();
-      if (series.photometric === 'MONOCHROME1') {
-        vp.setProperties({ invert: true });
+      vp.resetViewState();
+      if (displaySetId) {
+        vp.resetDisplaySetAppearance(displaySetId);
+        if (series.photometric === 'MONOCHROME1') {
+          vp.setDisplaySetAppearance(displaySetId, { invert: true });
+        }
       }
       vp.render();
       emitVoiDisplay();
@@ -329,8 +399,10 @@ export function StackViewportPanel({
       let removed = false;
       for (const uid of selectedUids) {
         const ann = annotation.state.getAnnotation(uid);
-        if (ann?.metadata?.toolName === LengthTool.toolName) {
-          annotation.state.removeAnnotation(uid);
+        if (
+          ann?.metadata?.toolName === LengthTool.toolName &&
+          annotation.state.removeAnnotation(uid)
+        ) {
           removed = true;
         }
       }
@@ -353,7 +425,8 @@ export function StackViewportPanel({
     const all = annotation.state.getAllAnnotations();
     for (const ann of all) {
       if (ann.metadata?.toolName === LengthTool.toolName && ann.annotationUID) {
-        annotation.state.removeAnnotation(ann.annotationUID);
+        // 用户主动「清空测距」属于应用级清理，v6 用 unload 彻底移除标注
+        unload({ annotationUID: ann.annotationUID });
       }
     }
     try {
@@ -367,7 +440,7 @@ export function StackViewportPanel({
   async function handleSliceChange(index: number) {
     setCurrentSlice(index);
     const vp = getSharedRenderingEngine().getViewport(STACK_VIEWPORT_ID) as
-      | Types.IStackViewport
+      | PlanarViewport
       | undefined;
     if (!vp) return;
     await vp.setImageIdIndex(index);

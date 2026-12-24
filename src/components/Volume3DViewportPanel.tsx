@@ -1,16 +1,17 @@
 /**
  * 文件说明：独立 3D 立体容积渲染视口组件（src/components/Volume3DViewportPanel.tsx）
- * 职责：封装 Cornerstone3D 的 VOLUME_3D 视口（复用共享 RenderingEngine + 独立 VOLUME_3D_TOOL_GROUP），
+ * 职责：封装 Cornerstone3D v6 的 VolumeViewport3D（复用共享 RenderingEngine + 独立 VOLUME_3D_TOOL_GROUP），
  *       接收父级传入的共享 volumeId，提供左键 360° 自由旋转（TrackballRotateTool）、右键平移、
  *       滚轮缩放、按模态自动选择初始材质预设、实时材质预设切换下拉框与一键视角复位。
  */
 import { useEffect, useRef, useState } from 'react';
+import type { VolumeViewport3D } from '@cornerstonejs/core';
 import {
   CONSTANTS,
   Enums,
   Types,
   cache,
-  setVolumesForViewports,
+  displaySetRegistry,
 } from '@cornerstonejs/core';
 import {
   Enums as ToolEnums,
@@ -44,13 +45,6 @@ function getDefaultPresetByModality(modality: string): string {
   return 'MR-Default';
 }
 
-interface VtkVolumeActorLike {
-  getMapper?: () => {
-    setBlendModeToMaximumIntensity?: () => void;
-    setBlendModeToComposite?: () => void;
-  };
-}
-
 interface VolumeAdaptiveStats {
   dataMin: number;
   dataMax: number;
@@ -58,7 +52,7 @@ interface VolumeAdaptiveStats {
   autoBgPct: number;
 }
 
-// 从 Cornerstone3D v5 的 Volume VoxelManager 抽样统计真实灰度分布，并用 Otsu（大津法）自动计算每个序列的背景去噪阈值
+// 从 Cornerstone3D 的 Volume VoxelManager 抽样统计真实灰度分布，并用 Otsu（大津法）自动计算每个序列的背景去噪阈值
 function getVolumeAdaptiveStats(volumeId: string): VolumeAdaptiveStats | null {
   const volume = cache.getVolume(volumeId);
   const vm = volume?.voxelManager;
@@ -144,7 +138,8 @@ function getVolumeAdaptiveStats(volumeId: string): VolumeAdaptiveStats | null {
 
 // 【3D 灰度自适应映射】针对 MR 等无固定 HU 单位的高动态范围序列，切换序列时自动按真实灰度分布与 Otsu 阈值重映射传递函数，抠除低灰度背景噪点
 function applyAdaptive3DRange(
-  vrVp: Types.IVolumeViewport,
+  vrVp: VolumeViewport3D,
+  displaySetId: string,
   volumeId: string,
   presetName: string,
   enabled: boolean,
@@ -152,24 +147,20 @@ function applyAdaptive3DRange(
 ): { range: [number, number]; usedBgPct: number } | null {
   const basePreset = CONSTANTS.VIEWPORT_PRESETS.find((p) => p.name === presetName);
   const stats = getVolumeAdaptiveStats(volumeId);
-
-  const actor = vrVp.getDefaultActor()?.actor as unknown as VtkVolumeActorLike | undefined;
-  const mapper = actor?.getMapper?.();
-  if (presetName.endsWith('-MIP')) {
-    mapper?.setBlendModeToMaximumIntensity?.();
-  } else {
-    mapper?.setBlendModeToComposite?.();
-  }
+  const blendMode = presetName.endsWith('-MIP')
+    ? Enums.BlendModes.MAXIMUM_INTENSITY_BLEND
+    : Enums.BlendModes.COMPOSITE;
 
   if (!stats) {
-    vrVp.setProperties({ preset: presetName });
+    // v6：通过外观 API 应用 preset / blendMode，不再直接修改 vtk Actor
+    vrVp.setDisplaySetAppearance(displaySetId, { preset: presetName, blendMode });
     return null;
   }
 
   const usedBgPct = bgThresholdPct ?? stats.autoBgPct;
 
   if (!enabled || !basePreset) {
-    vrVp.setProperties({ preset: presetName });
+    vrVp.setDisplaySetAppearance(displaySetId, { preset: presetName, blendMode });
     return { range: [stats.dataMin, stats.dataMax], usedBgPct };
   }
 
@@ -218,8 +209,8 @@ function applyAdaptive3DRange(
     gradientOpacity: `4 0 0 ${Math.max(1, Math.round(span * 0.2))} 1`,
   };
 
-  // 通过 Cornerstone3D 原生 setPreset 应用重映射后的预设对象
-  (vrVp as unknown as { setPreset: (preset: unknown) => void }).setPreset(adaptedPreset);
+  // 将重映射后的预设对象作为 Volume3D 的外观传入
+  vrVp.setDisplaySetAppearance(displaySetId, { preset: adaptedPreset, blendMode });
   return { range: [stats.dataMin, stats.dataMax], usedBgPct };
 }
 
@@ -233,6 +224,7 @@ export function Volume3DViewportPanel({
   // 3D 立体画布容器、初始正面朝向快照和 3D 预设状态
   const vrElRef = useRef<HTMLDivElement | null>(null);
   const defaultOriRef = useRef<{ viewPlaneNormal: Types.Point3; viewUp: Types.Point3 } | null>(null);
+  const activeDisplaySetIdRef = useRef<string | null>(null);
   const [engineReadyTick, setEngineReadyTick] = useState(0);
   const [preset3D, setPreset3D] = useState<string>('MR-Default');
   // 非 CT 模态（如 MR/PT）默认开启 3D 灰度自适应映射，CT 保持固定 HU 预设
@@ -281,9 +273,9 @@ export function Volume3DViewportPanel({
       vrGroup.addViewport(VOLUME_3D_VP_ID, SHARED_ENGINE_ID);
 
       // 记录刚启用时的初始正面朝向（CORONAL），供后续「全部复位」恢复 3D 旋转角度
-      const initVp = engine.getViewport(VOLUME_3D_VP_ID) as Types.IVolumeViewport | undefined;
+      const initVp = engine.getViewport(VOLUME_3D_VP_ID) as VolumeViewport3D | undefined;
       if (initVp) {
-        const initCam = initVp.getCamera();
+        const initCam = initVp.getViewState();
         if (initCam.viewPlaneNormal && initCam.viewUp) {
           defaultOriRef.current = {
             viewPlaneNormal: [...initCam.viewPlaneNormal] as Types.Point3,
@@ -301,18 +293,18 @@ export function Volume3DViewportPanel({
     const onWheelZoom = (evt: WheelEvent) => {
       evt.preventDefault();
       const vrVp = getSharedRenderingEngine().getViewport(VOLUME_3D_VP_ID) as
-        | Types.IVolumeViewport
+        | VolumeViewport3D
         | undefined;
       if (!vrVp) return;
-      const camera = vrVp.getCamera();
+      const camera = vrVp.getViewState();
       const factor = evt.deltaY < 0 ? 0.9 : 1.1; // 向上滚动放大，向下滚动缩小
       if (camera.parallelProjection && typeof camera.parallelScale === 'number') {
         const nextScale = Math.max(10, Math.min(2000, camera.parallelScale * factor));
-        vrVp.setCamera({ parallelScale: nextScale });
+        vrVp.setViewState({ parallelScale: nextScale });
       } else if (camera.position && camera.focalPoint) {
         const [px, py, pz] = camera.position;
         const [fx, fy, fz] = camera.focalPoint;
-        vrVp.setCamera({
+        vrVp.setViewState({
           position: [
             fx + (px - fx) * factor,
             fy + (py - fy) * factor,
@@ -342,31 +334,32 @@ export function Volume3DViewportPanel({
     };
   }, []);
 
-  // 2. 响应共享 volumeId 变化：清空旧 Actor 或绑定新 Volume 并套用 3D 材质预设
+  // 2. 响应共享 volumeId 变化：注册基于该缓存 Volume 的 DisplaySet，并挂载到 VolumeViewport3D
   useEffect(() => {
-    if (engineReadyTick === 0) return;
+    if (engineReadyTick === 0 || !volumeId) return;
     const engine = getSharedRenderingEngine();
-
-    const vrVp = engine.getViewport(VOLUME_3D_VP_ID) as Types.IVolumeViewport | undefined;
+    const vrVp = engine.getViewport(VOLUME_3D_VP_ID) as VolumeViewport3D | undefined;
     if (!vrVp) return;
 
-    if (!volumeId) {
-      try {
-        vrVp.removeAllActors();
-        vrVp.render();
-      } catch {
-        // ignore
-      }
-      return;
-    }
-
     let cancelled = false;
+    const displaySetId = `legacy-3d:${volumeId}`;
+    const descriptor = { volumeId };
+
     async function bindVolume() {
       try {
-        vrVp!.removeAllActors();
-        // 将共享 volumeId 绑定到立体窗口
-        await setVolumesForViewports(engine, [{ volumeId: volumeId! }], [VOLUME_3D_VP_ID]);
-        if (cancelled) return;
+        displaySetRegistry.add(displaySetId, descriptor);
+        await vrVp!.setDisplaySets({ displaySetId });
+        if (cancelled) {
+          // 异步挂载期间 volumeId 已变化时，清理刚挂载的旧 Volume
+          try {
+            vrVp!.removeDisplaySet(displaySetId);
+            vrVp!.render();
+          } catch {
+            // ignore
+          }
+          return;
+        }
+        activeDisplaySetIdRef.current = displaySetId;
 
         // 自动挑选初始 3D 预设，并针对非 CT 模态自动按当前序列灰度分布（Otsu）自适应计算背景去噪阈值
         const defaultPreset = getDefaultPresetByModality(modality);
@@ -376,6 +369,7 @@ export function Volume3DViewportPanel({
 
         const result = applyAdaptive3DRange(
           vrVp!,
+          displaySetId,
           volumeId!,
           defaultPreset,
           shouldAdapt
@@ -387,12 +381,12 @@ export function Volume3DViewportPanel({
           setScalarRange(null);
         }
         if (defaultOriRef.current) {
-          vrVp!.setCamera({
+          vrVp!.setViewState({
             viewPlaneNormal: [...defaultOriRef.current.viewPlaneNormal] as Types.Point3,
             viewUp: [...defaultOriRef.current.viewUp] as Types.Point3,
           });
         }
-        vrVp!.resetCamera();
+        vrVp!.resetViewState();
         vrVp!.render();
       } catch {
         // Volume 被中断或不支持时忽略
@@ -402,27 +396,41 @@ export function Volume3DViewportPanel({
     void bindVolume();
     return () => {
       cancelled = true;
+      if (activeDisplaySetIdRef.current === displaySetId) {
+        activeDisplaySetIdRef.current = null;
+      }
+      try {
+        vrVp.removeDisplaySet(displaySetId);
+        vrVp.render();
+      } catch {
+        // 视口可能已经销毁
+      }
+      if (displaySetRegistry.get(displaySetId) === descriptor) {
+        displaySetRegistry.remove(displaySetId);
+      }
     };
   }, [volumeId, modality, engineReadyTick]);
 
   // 3. 响应顶部「全部复位」指令：同时恢复 3D 初始旋转朝向、缩放/平移视角与当前材质预设
   useEffect(() => {
     if (resetTick === 0) return;
+    const displaySetId = activeDisplaySetIdRef.current;
     const vrVp = getSharedRenderingEngine().getViewport(VOLUME_3D_VP_ID) as
-      | Types.IVolumeViewport
+      | VolumeViewport3D
       | undefined;
-    if (!vrVp || !volumeId) return;
+    if (!vrVp || !volumeId || !displaySetId) return;
     try {
-      // VolumeViewport3D.resetCamera() 默认只复位平移/缩放，需先恢复初始 viewPlaneNormal/viewUp 才能把旋转归正
+      // v6 resetViewState 保留当前朝向，先恢复初始 viewPlaneNormal/viewUp 才能把旋转归正
       if (defaultOriRef.current) {
-        vrVp.setCamera({
+        vrVp.setViewState({
           viewPlaneNormal: [...defaultOriRef.current.viewPlaneNormal] as Types.Point3,
           viewUp: [...defaultOriRef.current.viewUp] as Types.Point3,
         });
       }
-      vrVp.resetCamera();
+      vrVp.resetViewState();
       const result = applyAdaptive3DRange(
         vrVp,
+        displaySetId,
         volumeId,
         preset3D,
         adaptiveRange
@@ -454,13 +462,15 @@ export function Volume3DViewportPanel({
   // 实时切换 3D 立体渲染材质预设（切换后自动叠加当前的自适应灰度映射设置）
   function handleChangePreset3D(nextPreset: string) {
     setPreset3D(nextPreset);
+    const displaySetId = activeDisplaySetIdRef.current;
     const vrVp = getSharedRenderingEngine().getViewport(VOLUME_3D_VP_ID) as
-      | Types.IVolumeViewport
+      | VolumeViewport3D
       | undefined;
-    if (!vrVp || !volumeId) return;
+    if (!vrVp || !volumeId || !displaySetId) return;
     try {
       const result = applyAdaptive3DRange(
         vrVp,
+        displaySetId,
         volumeId,
         nextPreset,
         adaptiveRange,
@@ -477,13 +487,15 @@ export function Volume3DViewportPanel({
   function handleUpdateAdaptive(nextAdaptive: boolean, nextThresholdPct: number) {
     setAdaptiveRange(nextAdaptive);
     setBgThresholdPct(nextThresholdPct);
+    const displaySetId = activeDisplaySetIdRef.current;
     const vrVp = getSharedRenderingEngine().getViewport(VOLUME_3D_VP_ID) as
-      | Types.IVolumeViewport
+      | VolumeViewport3D
       | undefined;
-    if (!vrVp || !volumeId) return;
+    if (!vrVp || !volumeId || !displaySetId) return;
     try {
       const result = applyAdaptive3DRange(
         vrVp,
+        displaySetId,
         volumeId,
         preset3D,
         nextAdaptive,
